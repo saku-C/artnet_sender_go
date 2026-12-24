@@ -18,6 +18,9 @@ import (
 const (
 	DefaultFaderName = "Fader"
 	DefaultPageName  = "Page 1"
+
+	SendModeUnicast   = "unicast"
+	SendModeBroadcast = "broadcast"
 )
 
 // FaderSpec is the normalized representation of a fader from/for JSON files.
@@ -345,6 +348,7 @@ type Page struct {
 // Snapshot is the full UI state served over HTTP and SSE.
 type Snapshot struct {
 	TargetIP  string `json:"target_ip"`
+	SendMode  string `json:"send_mode"`
 	Port      int    `json:"port"`
 	LastError string `json:"last_error,omitempty"`
 	Pages     []Page `json:"pages"`
@@ -371,11 +375,13 @@ type Event struct {
 
 // Manager coordinates pages, faders, Art-Net output, and real-time client notifications.
 type Manager struct {
-	mu      sync.Mutex
-	sender  *artnet.Sender
-	pages   []*Page
-	nextPID int
-	nextFID int
+	mu            sync.Mutex
+	sender        *artnet.Sender
+	pages         []*Page
+	sendMode      string
+	lastUnicastIP string
+	nextPID       int
+	nextFID       int
 
 	subMu  sync.Mutex
 	nextID int
@@ -385,8 +391,10 @@ type Manager struct {
 // NewManager creates a Manager with a single default "Page 1".
 func NewManager(sender *artnet.Sender) *Manager {
 	m := &Manager{
-		sender: sender,
-		subs:   make(map[int]chan Event),
+		sender:        sender,
+		sendMode:      SendModeUnicast,
+		lastUnicastIP: artnet.DefaultTargetIP,
+		subs:          make(map[int]chan Event),
 	}
 	m.pages = []*Page{
 		{
@@ -464,6 +472,7 @@ func (m *Manager) snapshotLocked() Snapshot {
 	}
 	return Snapshot{
 		TargetIP:  targetIP,
+		SendMode:  m.sendMode,
 		Port:      artnet.Port,
 		LastError: lastErr,
 		Pages:     pages,
@@ -479,12 +488,59 @@ func (m *Manager) Snapshot() Snapshot {
 
 // SetTargetIP validates and updates the Art-Net destination IP.
 func (m *Manager) SetTargetIP(ip string) (Snapshot, error) {
-	if _, err := m.sender.SetIP(ip); err != nil {
+	applied, err := m.sender.SetIP(ip)
+	if err != nil {
 		return Snapshot{}, err
 	}
 	m.mu.Lock()
+	if artnet.IsBroadcastAddress(applied) {
+		m.sendMode = SendModeBroadcast
+	} else {
+		m.sendMode = SendModeUnicast
+		m.lastUnicastIP = applied
+	}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
+	m.broadcast(Event{Type: "state", Snapshot: &snap})
+	return snap, nil
+}
+
+// SetSendMode switches between "unicast" and "broadcast" delivery.
+// Switching to broadcast defaults the target IP to 255.255.255.255 (while keeping the IP field editable for subnet broadcast).
+// Switching back to unicast restores the previously used unicast IP.
+func (m *Manager) SetSendMode(mode string) (Snapshot, error) {
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	if normalized != SendModeUnicast && normalized != SendModeBroadcast {
+		return Snapshot{}, fmt.Errorf("Invalid send mode: %q (must be 'unicast' or 'broadcast')", mode)
+	}
+
+	m.mu.Lock()
+	curIP, _ := m.sender.Status()
+	if normalized == SendModeBroadcast {
+		if !artnet.IsBroadcastAddress(curIP) {
+			m.lastUnicastIP = curIP
+			if _, err := m.sender.SetIP(artnet.DefaultBroadcastIP); err != nil {
+				m.mu.Unlock()
+				return Snapshot{}, err
+			}
+		}
+		m.sendMode = SendModeBroadcast
+	} else {
+		m.sendMode = SendModeUnicast
+		if artnet.IsBroadcastAddress(curIP) {
+			restore := m.lastUnicastIP
+			if restore == "" || artnet.IsBroadcastAddress(restore) {
+				restore = artnet.DefaultTargetIP
+			}
+			if _, err := m.sender.SetIP(restore); err != nil {
+				m.mu.Unlock()
+				return Snapshot{}, err
+			}
+		}
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
 	m.broadcast(Event{Type: "state", Snapshot: &snap})
 	return snap, nil
 }
@@ -791,6 +847,12 @@ func (m *Manager) ImportJSON(raw []byte) (Snapshot, error) {
 		})
 	}
 	m.pages = newPages
+	if artnet.IsBroadcastAddress(parsed.TargetIP) {
+		m.sendMode = SendModeBroadcast
+	} else {
+		m.sendMode = SendModeUnicast
+		m.lastUnicastIP = parsed.TargetIP
+	}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 

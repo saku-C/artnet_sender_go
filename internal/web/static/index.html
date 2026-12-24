@@ -12,7 +12,12 @@
     <header class="top-bar">
       <form id="ip-form" class="inline-group" autocomplete="off">
         <label for="target-ip" class="ttk-label">Target IP</label>
+        <select id="send-mode" class="ttk-select" aria-label="Send Mode" title="送信方式 (Unicast / Broadcast)">
+          <option value="unicast">Unicast</option>
+          <option value="broadcast">Broadcast</option>
+        </select>
         <input id="target-ip" class="ttk-entry ip-entry" type="text" inputmode="decimal" value="127.0.0.1" spellcheck="false" aria-label="Target IP" title="Enter またはフォーカスアウトで適用">
+        <button id="btn-poll" type="button" class="ttk-btn" title="Art-Net ArtPoll（ノード探索・生存確認）＆ Ping">ArtPoll</button>
       </form>
 
       <div class="inline-group fader-action-group">
@@ -77,6 +82,17 @@
         <div id="qr-container" class="qr-container"></div>
         <div id="lan-url-list" class="lan-url-list"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- ArtPoll / Ping Modal -->
+  <div id="poll-modal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="poll-modal-title">
+      <div class="modal-header">
+        <h2 id="poll-modal-title">Art-Net ArtPoll / Ping</h2>
+        <button id="btn-close-poll-modal" type="button" class="btn-close" aria-label="Close">&times;</button>
+      </div>
+      <div id="poll-modal-body" class="modal-body"></div>
     </div>
   </div>
 

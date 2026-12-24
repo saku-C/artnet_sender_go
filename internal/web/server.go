@@ -80,6 +80,8 @@ func NewServer(manager *state.Manager, opts Options) (*Server, error) {
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/state", s.handleGetState)
 	s.mux.HandleFunc("PUT /api/target-ip", s.handleSetTargetIP)
+	s.mux.HandleFunc("PUT /api/send-mode", s.handleSetSendMode)
+	s.mux.HandleFunc("POST /api/poll", s.handlePoll)
 	s.mux.HandleFunc("POST /api/pages", s.handleAddPage)
 	s.mux.HandleFunc("PUT /api/pages/{pageID}", s.handleRenamePage)
 	s.mux.HandleFunc("DELETE /api/pages/{pageID}", s.handleDeletePage)
@@ -140,6 +142,43 @@ func (s *Server) handleSetTargetIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleSetSendMode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := s.manager.SetSendMode(body.Mode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BroadcastScan bool `json:"broadcast_scan"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	}
+	snap := s.manager.Snapshot()
+	broadcastScan := body.BroadcastScan || snap.SendMode == state.SendModeBroadcast
+
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	res, err := artnet.Poll(ctx, snap.TargetIP, broadcastScan, 1200*time.Millisecond)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAddPage(w http.ResponseWriter, _ *http.Request) {

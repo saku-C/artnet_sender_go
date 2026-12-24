@@ -19,8 +19,9 @@ const (
 	MaxChannel  = 512
 	MaxDMXValue = 255
 
-	DefaultTargetIP = "127.0.0.1"
-	SendInterval    = 25 * time.Millisecond // 40Hz
+	DefaultTargetIP    = "127.0.0.1"
+	DefaultBroadcastIP = "255.255.255.255"
+	SendInterval       = 25 * time.Millisecond // 40Hz
 
 	headerSize = 18
 	dmxSize    = 512
@@ -91,9 +92,9 @@ type Sender struct {
 	interval  time.Duration
 }
 
-// NewSender creates and starts a Sender bound to an ephemeral IPv4 UDP socket.
+// NewSender creates and starts a Sender bound to an ephemeral IPv4 UDP socket with SO_BROADCAST enabled.
 func NewSender() (*Sender, error) {
-	conn, err := net.ListenPacket("udp4", ":0")
+	conn, err := listenUDP4(":0", false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open UDP socket: %w", err)
 	}

@@ -283,3 +283,46 @@ func TestExportJSONStrictUpstreamSchemaCompatibility(t *testing.T) {
 		t.Fatalf("expected only name/universe/channel/value in fader, got: %v", fader0)
 	}
 }
+
+func TestSendModeBroadcastUnicastSwitching(t *testing.T) {
+	sender, err := artnet.NewSender()
+	if err != nil {
+		t.Fatalf("NewSender failed: %v", err)
+	}
+	defer sender.Stop()
+
+	mgr := NewManager(sender)
+
+	// Set a custom unicast IP first
+	snap, err := mgr.SetTargetIP("192.168.1.42")
+	if err != nil || snap.SendMode != SendModeUnicast || snap.TargetIP != "192.168.1.42" {
+		t.Fatalf("unexpected unicast state: %+v %v", snap, err)
+	}
+
+	// Switch to broadcast -> target_ip becomes 255.255.255.255
+	snap, err = mgr.SetSendMode(SendModeBroadcast)
+	if err != nil || snap.SendMode != SendModeBroadcast || snap.TargetIP != artnet.DefaultBroadcastIP {
+		t.Fatalf("unexpected broadcast state: %+v %v", snap, err)
+	}
+
+	// Export JSON in broadcast mode must remain strictly upstream-compatible
+	raw, err := mgr.ExportJSON()
+	if err != nil {
+		t.Fatalf("ExportJSON in broadcast mode failed: %v", err)
+	}
+	parsed, err := ParseStateJSON(raw)
+	if err != nil || parsed.TargetIP != artnet.DefaultBroadcastIP {
+		t.Fatalf("exported broadcast JSON failed upstream parse: %+v %v", parsed, err)
+	}
+
+	// Switch back to unicast -> restores 192.168.1.42
+	snap, err = mgr.SetSendMode(SendModeUnicast)
+	if err != nil || snap.SendMode != SendModeUnicast || snap.TargetIP != "192.168.1.42" {
+		t.Fatalf("expected restored unicast IP 192.168.1.42, got %+v %v", snap, err)
+	}
+
+	// Reject invalid mode
+	if _, err := mgr.SetSendMode("multicast"); err == nil {
+		t.Fatal("expected error for invalid send mode")
+	}
+}

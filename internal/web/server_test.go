@@ -222,3 +222,46 @@ func TestAutoExitWhenAllTabsClose(t *testing.T) {
 		t.Fatal("expected auto-exit shutdown after all tabs closed")
 	}
 }
+
+func TestSendModeAndPollEndpoints(t *testing.T) {
+	_, _, ts := newTestServer(t)
+
+	// Switch to broadcast via API
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/send-mode", strings.NewReader(`{"mode":"broadcast"}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/send-mode broadcast failed: %v", err)
+	}
+	var snap state.Snapshot
+	_ = json.NewDecoder(resp.Body).Decode(&snap)
+	resp.Body.Close()
+	if snap.SendMode != state.SendModeBroadcast || snap.TargetIP != artnet.DefaultBroadcastIP {
+		t.Fatalf("unexpected broadcast snapshot: %+v", snap)
+	}
+
+	// Switch back to unicast via API
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/send-mode", strings.NewReader(`{"mode":"unicast"}`))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/send-mode unicast failed: %v", err)
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&snap)
+	resp.Body.Close()
+	if snap.SendMode != state.SendModeUnicast || snap.TargetIP != "127.0.0.1" {
+		t.Fatalf("unexpected unicast snapshot: %+v", snap)
+	}
+
+	// POST /api/poll should return valid JSON with Ping info on 127.0.0.1
+	resp, err = http.Post(ts.URL+"/api/poll", "application/json", strings.NewReader(`{}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/poll failed: %v", err)
+	}
+	var pollRes artnet.PollResult
+	if err := json.NewDecoder(resp.Body).Decode(&pollRes); err != nil {
+		t.Fatalf("decode /api/poll failed: %v", err)
+	}
+	resp.Body.Close()
+	if pollRes.Mode != "unicast" || pollRes.Ping == nil || !pollRes.Ping.Attempted {
+		t.Fatalf("unexpected poll result: %+v", pollRes)
+	}
+}
