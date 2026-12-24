@@ -1,3 +1,7 @@
+<p>
+  <img src="assets/logo.svg" alt="DMX Logo" width="64" height="64">
+</p>
+
 # artnet_sender_go
 
 Go 製の Art-Net DMX 送信アプリケーション（[ssuzzukki/artnet_sender](https://github.com/ssuzzukki/artnet_sender) の Go 版フォーク / 移植版）です。
