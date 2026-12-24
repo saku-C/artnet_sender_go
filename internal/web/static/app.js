@@ -96,11 +96,19 @@
   }
 
   function applySnapshot(snap, preferredPageId = null) {
+    const prevPages = appState ? appState.pages : [];
+    const prevActiveId = activePageId;
     appState = snap;
     if (preferredPageId && snap.pages.some((p) => p.id === preferredPageId)) {
       activePageId = preferredPageId;
     } else if (!activePageId || !snap.pages.some((p) => p.id === activePageId)) {
-      activePageId = snap.pages.length ? snap.pages[0].id : null;
+      const prevIdx = prevActiveId ? prevPages.findIndex((p) => p.id === prevActiveId) : -1;
+      if (prevIdx >= 0 && snap.pages.length) {
+        const nextIdx = Math.min(Math.max(0, prevIdx - 1), snap.pages.length - 1);
+        activePageId = snap.pages[nextIdx].id;
+      } else {
+        activePageId = snap.pages.length ? snap.pages[0].id : null;
+      }
     }
 
     if (document.activeElement !== targetIpInput) {
@@ -615,12 +623,15 @@
   });
   pageNameInput.addEventListener("blur", commitPageName);
 
+  let deletingPage = false;
   btnDeletePage.addEventListener("click", async () => {
+    if (deletingPage) return;
     const cur = currentPage();
     if (!cur || appState.pages.length <= 1) return;
     if (cur.faders.length > 0 && !window.confirm(`Delete page '${cur.name}'?`)) {
       return;
     }
+    deletingPage = true;
     try {
       const snap = await apiRequest(`/api/pages/${encodeURIComponent(cur.id)}`, {
         method: "DELETE",
@@ -628,6 +639,8 @@
       applySnapshot(snap);
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      deletingPage = false;
     }
   });
 
