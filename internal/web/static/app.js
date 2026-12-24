@@ -18,17 +18,12 @@
 
   // Track actively dragged faders so SSE echoes never fight the user's finger/mouse.
   const activeDrags = new Set();
-  // Coalesce high-frequency pointermove updates per fader.
   const pendingValueUpdates = new Map();
 
   // DOM references
-  const versionBadge = document.getElementById("version-badge");
-  const liveBadge = document.getElementById("live-badge");
-  const liveText = document.getElementById("live-text");
   const ipForm = document.getElementById("ip-form");
   const targetIpInput = document.getElementById("target-ip");
   const btnAddFader = document.getElementById("btn-add-fader");
-  const btnEmptyAdd = document.getElementById("btn-empty-add");
   const btnImport = document.getElementById("btn-import");
   const importFileInput = document.getElementById("import-file-input");
   const btnExport = document.getElementById("btn-export");
@@ -41,9 +36,9 @@
   const btnDeletePage = document.getElementById("btn-delete-page");
   const statusBar = document.getElementById("status-bar");
   const statusText = document.getElementById("status-text");
+  const syncStatus = document.getElementById("sync-status");
   const faderDeck = document.getElementById("fader-deck");
   const faderStrip = document.getElementById("fader-strip");
-  const emptyState = document.getElementById("empty-state");
   const toastEl = document.getElementById("toast");
 
   const mobileModal = document.getElementById("mobile-modal");
@@ -62,7 +57,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.hidden = true;
-    }, isError ? 4200 : 2400);
+    }, isError ? 4200 : 2200);
   }
 
   async function apiRequest(url, options = {}) {
@@ -143,10 +138,8 @@
   function setFaderVisual(cardEl, value) {
     const clamped = Math.max(0, Math.min(MAX_DMX, Math.round(value)));
     const pct = (clamped / MAX_DMX) * 100;
-    const fill = cardEl.querySelector(".fader-fill");
     const thumb = cardEl.querySelector(".fader-thumb");
     const valInput = cardEl.querySelector(".val-input");
-    if (fill) fill.style.height = `${pct}%`;
     if (thumb) thumb.style.bottom = `${pct}%`;
     if (valInput && document.activeElement !== valInput) {
       valInput.value = String(clamped);
@@ -210,58 +203,51 @@
     }
   }
 
-  function createStepper(labelText, initialVal, min, max, inputClass, onCommit) {
-    const row = document.createElement("div");
-    row.className = "stepper-row";
-
-    if (labelText) {
-      const lbl = document.createElement("span");
-      lbl.className = "stepper-label";
-      lbl.textContent = labelText;
-      row.appendChild(lbl);
-    }
-
+  function createSpinbox(initialVal, min, max, inputClass, ariaLabel, onCommit) {
     const box = document.createElement("div");
-    box.className = "stepper";
-
-    const btnDec = document.createElement("button");
-    btnDec.type = "button";
-    btnDec.className = "stepper-btn";
-    btnDec.textContent = "-";
-    btnDec.setAttribute("aria-label", `Decrease ${labelText || "value"}`);
+    box.className = "spinbox";
 
     const input = document.createElement("input");
     input.type = "text";
     input.inputMode = "numeric";
-    input.className = `stepper-input ${inputClass || ""}`.trim();
+    input.className = `spinbox-input ${inputClass || ""}`.trim();
     input.value = String(initialVal);
-    input.setAttribute("aria-label", labelText || "Value");
+    input.setAttribute("aria-label", ariaLabel);
 
-    const btnInc = document.createElement("button");
-    btnInc.type = "button";
-    btnInc.className = "stepper-btn";
-    btnInc.textContent = "+";
-    btnInc.setAttribute("aria-label", `Increase ${labelText || "value"}`);
+    const arrows = document.createElement("div");
+    arrows.className = "spinbox-arrows";
+
+    const btnUp = document.createElement("button");
+    btnUp.type = "button";
+    btnUp.className = "spinbox-btn";
+    btnUp.textContent = "▲";
+    btnUp.setAttribute("aria-label", `Increment ${ariaLabel}`);
+
+    const btnDown = document.createElement("button");
+    btnDown.type = "button";
+    btnDown.className = "spinbox-btn";
+    btnDown.textContent = "▼";
+    btnDown.setAttribute("aria-label", `Decrement ${ariaLabel}`);
 
     const commit = (rawStr) => {
-      const parsed = Number(String(rawStr).trim());
-      if (!Number.isInteger(parsed)) {
+      const trimmed = String(rawStr).trim();
+      if (!/^-?\d+$/.test(trimmed)) {
         onCommit(null, input);
         return;
       }
-      onCommit(parsed, input);
+      onCommit(Number.parseInt(trimmed, 10), input);
     };
 
-    btnDec.addEventListener("click", () => {
+    btnUp.addEventListener("click", () => {
       const cur = Number.parseInt(input.value, 10);
-      const next = Number.isNaN(cur) ? min : Math.max(min, cur - 1);
+      const next = Number.isNaN(cur) ? min : Math.min(max, cur + 1);
       input.value = String(next);
       onCommit(next, input);
     });
 
-    btnInc.addEventListener("click", () => {
+    btnDown.addEventListener("click", () => {
       const cur = Number.parseInt(input.value, 10);
-      const next = Number.isNaN(cur) ? min : Math.min(max, cur + 1);
+      const next = Number.isNaN(cur) ? min : Math.max(min, cur - 1);
       input.value = String(next);
       onCommit(next, input);
     });
@@ -272,28 +258,31 @@
         input.blur();
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        btnInc.click();
+        btnUp.click();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        btnDec.click();
+        btnDown.click();
       }
     });
 
     input.addEventListener("blur", () => commit(input.value));
 
-    box.append(btnDec, input, btnInc);
-    row.appendChild(box);
-    return { row, input };
+    arrows.append(btnUp, btnDown);
+    box.append(input, arrows);
+    return { box, input };
   }
 
   function buildFaderCard(pageId, fader) {
-    const card = document.createElement("article");
+    // <fieldset> + <legend> mirrors ttk.LabelFrame(labelwidget=name_entry)
+    const card = document.createElement("fieldset");
     card.className = "fader-card";
     card.dataset.faderId = fader.id;
     card.dataset.pageId = pageId;
     card.dataset.value = String(fader.value);
 
-    // Header name input
+    const legend = document.createElement("legend");
+    legend.className = "fader-legend";
+
     const nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.className = "fader-name";
@@ -326,12 +315,14 @@
       }
     });
     nameInput.addEventListener("blur", commitName);
+    legend.appendChild(nameInput);
 
-    // Address steppers (Universe & Channel)
-    const addrGrid = document.createElement("div");
-    addrGrid.className = "addr-grid";
+    // Universe label + spinbox
+    const uniLabel = document.createElement("div");
+    uniLabel.className = "field-caption";
+    uniLabel.textContent = "Universe";
 
-    const uniStepper = createStepper("Universe", fader.universe, 0, MAX_UNIVERSE, "uni-input", async (val, inp) => {
+    const uniSpin = createSpinbox(fader.universe, 0, MAX_UNIVERSE, "uni-input", "Universe", async (val, inp) => {
       if (val === null || val < 0 || val > MAX_UNIVERSE) {
         inp.value = String(fader.universe);
         showToast(`Universe must be between 0 and ${MAX_UNIVERSE}.`, true);
@@ -355,7 +346,12 @@
       }
     });
 
-    const chStepper = createStepper("Channel", fader.channel, MIN_CHANNEL, MAX_CHANNEL, "ch-input", async (val, inp) => {
+    // Channel label + spinbox
+    const chLabel = document.createElement("div");
+    chLabel.className = "field-caption";
+    chLabel.textContent = "Channel";
+
+    const chSpin = createSpinbox(fader.channel, MIN_CHANNEL, MAX_CHANNEL, "ch-input", "Channel", async (val, inp) => {
       if (val === null || val < MIN_CHANNEL || val > MAX_CHANNEL) {
         inp.value = String(fader.channel);
         showToast(`Channel must be between ${MIN_CHANNEL} and ${MAX_CHANNEL}.`, true);
@@ -379,33 +375,24 @@
       }
     });
 
-    addrGrid.append(uniStepper.row, chStepper.row);
-
-    // Custom multi-touch vertical fader track
+    // Vertical tk.Scale style slider (multi-touch via Pointer Events)
     const trackWrap = document.createElement("div");
     trackWrap.className = "fader-track-wrap";
     trackWrap.setAttribute("role", "slider");
-    trackWrap.setAttribute("aria-label", `${fader.name} DMX Value`);
+    trackWrap.setAttribute("aria-label", `${fader.name} Value`);
     trackWrap.setAttribute("aria-valuemin", "0");
     trackWrap.setAttribute("aria-valuemax", String(MAX_DMX));
     trackWrap.setAttribute("aria-valuenow", String(fader.value));
     trackWrap.tabIndex = 0;
 
-    const ticks = document.createElement("div");
-    ticks.className = "fader-ticks";
-    ticks.innerHTML = "<span></span><span></span><span></span><span></span><span></span>";
-
     const rail = document.createElement("div");
     rail.className = "fader-rail";
-
-    const fill = document.createElement("div");
-    fill.className = "fader-fill";
 
     const thumb = document.createElement("div");
     thumb.className = "fader-thumb";
 
-    rail.append(fill, thumb);
-    trackWrap.append(ticks, rail);
+    rail.appendChild(thumb);
+    trackWrap.appendChild(rail);
 
     const calcValueFromY = (clientY) => {
       const rect = rail.getBoundingClientRect();
@@ -433,7 +420,7 @@
       try {
         trackWrap.setPointerCapture(e.pointerId);
       } catch {
-        // Ignore capture failures on synthetic test events
+        // Ignore synthetic event errors
       }
       applyLocalValue(calcValueFromY(e.clientY), false);
     });
@@ -460,7 +447,6 @@
     trackWrap.addEventListener("pointerup", endDrag);
     trackWrap.addEventListener("pointercancel", endDrag);
 
-    // Keyboard accessibility on fader slider
     trackWrap.addEventListener("keydown", (e) => {
       const step = e.shiftKey ? 10 : 1;
       if (e.key === "ArrowUp" || e.key === "ArrowRight") {
@@ -478,8 +464,8 @@
       }
     });
 
-    // Value stepper
-    const valStepper = createStepper("", fader.value, 0, MAX_DMX, "val-input", (val, inp) => {
+    // Value spinbox
+    const valSpin = createSpinbox(fader.value, 0, MAX_DMX, "val-input", "Value", (val, inp) => {
       if (val === null) {
         inp.value = String(fader.value);
         return;
@@ -489,10 +475,10 @@
       applyLocalValue(clamped, true);
     });
 
-    // Delete button
+    // Delete button ("×")
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-sm btn-danger fader-delete";
+    delBtn.className = "ttk-btn fader-delete";
     delBtn.textContent = "×";
     delBtn.title = "Delete Fader";
     delBtn.setAttribute("aria-label", `Delete ${fader.name}`);
@@ -507,7 +493,7 @@
       }
     });
 
-    card.append(nameInput, addrGrid, trackWrap, valStepper.row, delBtn);
+    card.append(legend, uniLabel, uniSpin.box, chLabel, chSpin.box, trackWrap, valSpin.box, delBtn);
     setFaderVisual(card, fader.value);
     return card;
   }
@@ -516,10 +502,8 @@
     const cur = currentPage();
     faderStrip.innerHTML = "";
     if (!cur || !cur.faders.length) {
-      emptyState.hidden = false;
       return;
     }
-    emptyState.hidden = true;
     const frag = document.createDocumentFragment();
     for (const fader of cur.faders) {
       frag.appendChild(buildFaderCard(cur.id, fader));
@@ -527,7 +511,7 @@
     faderStrip.appendChild(frag);
   }
 
-  // Horizontal mousewheel scroll on fader deck (matching upstream v0.1.4)
+  // Horizontal mousewheel scroll on fader deck (matching v0.1.4)
   faderDeck.addEventListener("wheel", (e) => {
     if (faderDeck.scrollWidth <= faderDeck.clientWidth) return;
     const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
@@ -548,14 +532,13 @@
       });
       targetIpInput.value = snap.target_ip;
       applySnapshot(snap, activePageId);
-      showToast(`Target IP updated: ${snap.target_ip}`);
     } catch (err) {
-      showToast(err.message, true);
+      showToast(`Invalid IP: ${err.message}`, true);
       if (appState) targetIpInput.value = appState.target_ip;
     }
   });
 
-  async function handleAddFader() {
+  btnAddFader.addEventListener("click", async () => {
     const cur = currentPage();
     if (!cur) return;
     try {
@@ -569,10 +552,7 @@
     } catch (err) {
       showToast(err.message, true);
     }
-  }
-
-  btnAddFader.addEventListener("click", handleAddFader);
-  btnEmptyAdd.addEventListener("click", handleAddFader);
+  });
 
   btnAddPage.addEventListener("click", async () => {
     try {
@@ -633,7 +613,6 @@
         body: rawText,
       });
       applySnapshot(snap, snap.pages[0] ? snap.pages[0].id : null);
-      showToast(`Imported: ${file.name}`);
     } catch (err) {
       showToast(`Import Failed: ${err.message}`, true);
     }
@@ -647,9 +626,9 @@
   function renderQR(url) {
     if (window.MiniQR && url) {
       const svg = window.MiniQR.renderSVG(url);
-      qrContainer.innerHTML = svg || "<span style='color:#333'>URL too long for QR</span>";
+      qrContainer.innerHTML = svg || "<span>URL too long for QR</span>";
     } else {
-      qrContainer.innerHTML = "<span style='color:#333'>No LAN IP detected</span>";
+      qrContainer.innerHTML = "<span>No LAN IP detected</span>";
     }
   }
 
@@ -677,12 +656,12 @@
 
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
-      copyBtn.className = "btn btn-sm";
+      copyBtn.className = "ttk-btn";
       copyBtn.textContent = "Copy";
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(url);
-          showToast("URL copied!");
+          showToast("Copied URL");
         } catch {
           showToast(url);
         }
@@ -740,14 +719,14 @@
         link.href = rel.html_url;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.className = "btn";
-        link.textContent = "GitHub Release を開く";
+        link.className = "ttk-btn";
+        link.textContent = "GitHub Release";
         actions.appendChild(link);
 
         if (res.self_update_supported) {
           const applyBtn = document.createElement("button");
           applyBtn.type = "button";
-          applyBtn.className = "btn btn-accent";
+          applyBtn.className = "ttk-btn";
           applyBtn.textContent = "ダウンロードして再起動";
           applyBtn.addEventListener("click", async () => {
             applyBtn.disabled = true;
@@ -776,20 +755,17 @@
   });
 
   // Real-time SSE sync
-  function setLiveStatus(stateName, text) {
-    liveBadge.className = `live-badge ${stateName}`;
-    liveText.textContent = text;
-  }
-
   function connectSSE() {
     if (eventSource) {
       eventSource.close();
     }
-    setLiveStatus("connecting", "Connecting");
+    syncStatus.textContent = "";
+    syncStatus.classList.remove("error");
     eventSource = new EventSource("/api/events");
 
     eventSource.onopen = () => {
-      setLiveStatus("connected", "Live");
+      syncStatus.textContent = "";
+      syncStatus.classList.remove("error");
     };
 
     eventSource.onmessage = (e) => {
@@ -817,7 +793,8 @@
     };
 
     eventSource.onerror = () => {
-      setLiveStatus("error", "Reconnecting");
+      syncStatus.textContent = "Reconnecting...";
+      syncStatus.classList.add("error");
     };
   }
 
@@ -825,8 +802,7 @@
     try {
       serverInfo = await apiRequest("/api/info");
       if (serverInfo && serverInfo.version) {
-        versionBadge.textContent = `v${serverInfo.version}`;
-        document.title = `Simple ArtNet Sender (Go) v${serverInfo.version}`;
+        document.title = `Simple ArtNet Sender v${serverInfo.version}`;
       }
     } catch {
       // Non-fatal
