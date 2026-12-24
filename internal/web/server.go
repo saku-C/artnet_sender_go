@@ -245,13 +245,11 @@ func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                res.OK,
-		"target_artpoll_ok": res.TargetArtPollOK,
-		"is_broadcast":      res.IsBroadcast,
-		"target_ip":         res.TargetIP,
-		"nodes":             res.Nodes,
-		"ping":              res.Ping,
-		"suggestions":       s.buildIPSuggestions(),
+		"ok":           res.OK,
+		"is_broadcast": res.IsBroadcast,
+		"target_ip":    res.TargetIP,
+		"nodes":        res.Nodes,
+		"suggestions":  s.buildIPSuggestions(),
 	})
 }
 

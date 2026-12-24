@@ -705,19 +705,13 @@
       if (res.ok) {
         pollResultEl.textContent = "OK";
         pollResultEl.className = "poll-result ok";
-        if (res.target_artpoll_ok && res.nodes && res.nodes.length) {
-          pollResultEl.title = `ArtPollReply OK (${res.nodes.length} node(s))`;
-        } else if (res.ping && res.ping.reachable) {
-          pollResultEl.title = res.ping.rtt_ms != null
-            ? `Ping OK (${res.ping.rtt_ms} ms)`
-            : "Ping OK";
-        }
+        pollResultEl.title = `ArtPollReply OK (${(res.nodes && res.nodes.length) || 1} node(s))`;
       } else {
         pollResultEl.textContent = "Failed";
         pollResultEl.className = "poll-result fail";
         pollResultEl.title = (res.nodes && res.nodes.length)
-          ? `Target no reply (${res.nodes.length} Art-Net node(s) added to IP suggestions)`
-          : "No reply";
+          ? `No ArtPollReply from target (${res.nodes.length} node(s) added to IP suggestions)`
+          : "No ArtPollReply received";
       }
     } catch (err) {
       pollResultEl.textContent = "Failed";

@@ -7,13 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os/exec"
-	"regexp"
-	"runtime"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -23,7 +18,7 @@ const (
 
 	artPollPacketSize   = 14
 	artPollReplyMinSize = 207
-	defaultPollTimeout  = 1200 * time.Millisecond
+	defaultPollTimeout  = 1000 * time.Millisecond
 )
 
 // BroadcastInterface describes a local IPv4 interface's directed broadcast address.
@@ -48,24 +43,14 @@ type PollNode struct {
 	RTTMs           int64  `json:"rtt_ms"`
 }
 
-// PingResult holds the optional ICMP ping check result for unicast targets.
-type PingResult struct {
-	Attempted bool   `json:"attempted"`
-	Reachable bool   `json:"reachable"`
-	RTTMs     *int64 `json:"rtt_ms,omitempty"`
-	Message   string `json:"message,omitempty"`
-}
-
-// PollResult aggregates Art-Net ArtPoll discovery and optional ICMP ping results.
+// PollResult holds the outcome of an Art-Net ArtPoll (0x2000) / ArtPollReply (0x2100) exchange.
 type PollResult struct {
-	OK              bool        `json:"ok"`
-	TargetArtPollOK bool        `json:"target_artpoll_ok"`
-	IsBroadcast     bool        `json:"is_broadcast"`
-	TargetIP        string      `json:"target_ip"`
-	SentTo          []string    `json:"sent_to"`
-	BoundPort       int         `json:"bound_port"`
-	Nodes           []PollNode  `json:"nodes"`
-	Ping            *PingResult `json:"ping,omitempty"`
+	OK          bool       `json:"ok"`
+	IsBroadcast bool       `json:"is_broadcast"`
+	TargetIP    string     `json:"target_ip"`
+	SentTo      []string   `json:"sent_to"`
+	BoundPort   int        `json:"bound_port"`
+	Nodes       []PollNode `json:"nodes"`
 }
 
 // MakeArtPollPacket builds a standard 14-byte Art-Net 4 ArtPoll (OpCode 0x2000) packet.
@@ -194,7 +179,6 @@ func BroadcastInterfaces() []BroadcastInterface {
 			}
 			s := bcast.String()
 			if s == ip4.String() {
-				// Point-to-point /32 interface has no distinct broadcast address
 				continue
 			}
 			if _, exists := seen[s]; !exists {
@@ -254,9 +238,9 @@ func IsBroadcastAddress(ip string) bool {
 	return false
 }
 
-// Poll sends Art-Net ArtPoll packets to the target IP and local broadcast addresses to both check
-// target liveness and discover Art-Net nodes across all connected networks.
-// For unicast targets, it also runs an ICMP ping in parallel.
+// Poll sends Art-Net ArtPoll (0x2000) packets to targetIP and local broadcast addresses, collecting
+// ArtPollReply (0x2100) responses. OK is true ONLY when a genuine ArtPollReply is received from the
+// target (or from any Art-Net node when targetIP is a broadcast address).
 func Poll(ctx context.Context, targetIP string, timeout time.Duration) (*PollResult, error) {
 	validatedIP, err := ValidateIPv4(targetIP)
 	if err != nil {
@@ -283,7 +267,7 @@ func Poll(ctx context.Context, targetIP string, timeout time.Duration) (*PollRes
 	isBroadcast := IsBroadcastAddress(validatedIP)
 
 	// Send ArtPoll to targetIP plus global/subnet broadcasts and localhost so all reachable
-	// Art-Net nodes are discovered for IP suggestions.
+	// Art-Net nodes are discovered for Target IP suggestions.
 	destSet := make(map[string]struct{})
 	var destinations []string
 	addDest := func(ip string) {
@@ -298,16 +282,6 @@ func Poll(ctx context.Context, targetIP string, timeout time.Duration) (*PollRes
 		addDest(b)
 	}
 	addDest(DefaultTargetIP)
-
-	var pingRes *PingResult
-	var wg sync.WaitGroup
-	if !isBroadcast {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			pingRes = pingHost(ctx, validatedIP, timeout)
-		}()
-	}
 
 	pollPkt := MakeArtPollPacket()
 	startTime := time.Now()
@@ -348,14 +322,12 @@ func Poll(ctx context.Context, targetIP string, timeout time.Duration) (*PollRes
 		}
 	}
 
-	wg.Wait()
-
 	nodes := make([]PollNode, 0, len(nodesByKey))
-	targetArtPollOK := false
+	ok := false
 	for _, n := range nodesByKey {
 		nodes = append(nodes, n)
 		if isBroadcast || n.IP == validatedIP || n.SourceIP == validatedIP {
-			targetArtPollOK = true
+			ok = true
 		}
 	}
 	sort.Slice(nodes, func(i, j int) bool {
@@ -365,68 +337,12 @@ func Poll(ctx context.Context, targetIP string, timeout time.Duration) (*PollRes
 		return nodes[i].ShortName < nodes[j].ShortName
 	})
 
-	ok := targetArtPollOK || (pingRes != nil && pingRes.Reachable)
-
 	return &PollResult{
-		OK:              ok,
-		TargetArtPollOK: targetArtPollOK,
-		IsBroadcast:     isBroadcast,
-		TargetIP:        validatedIP,
-		SentTo:          sentTo,
-		BoundPort:       boundPort,
-		Nodes:           nodes,
-		Ping:            pingRes,
+		OK:          ok,
+		IsBroadcast: isBroadcast,
+		TargetIP:    validatedIP,
+		SentTo:      sentTo,
+		BoundPort:   boundPort,
+		Nodes:       nodes,
 	}, nil
-}
-
-var pingTimeRegex = regexp.MustCompile(`(?i)(?:time|時間)[=<]\s*([0-9.]+)\s*ms`)
-
-func pingHost(ctx context.Context, ip string, timeout time.Duration) *PingResult {
-	waitMs := int(timeout.Milliseconds())
-	if waitMs < 500 {
-		waitMs = 500
-	}
-	if waitMs > 2000 {
-		waitMs = 2000
-	}
-
-	pCtx, cancel := context.WithTimeout(ctx, time.Duration(waitMs+600)*time.Millisecond)
-	defer cancel()
-
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.CommandContext(pCtx, "ping", "-n", "1", "-w", strconv.Itoa(waitMs), ip)
-		hidePingWindow(cmd)
-	case "darwin":
-		cmd = exec.CommandContext(pCtx, "ping", "-c", "1", "-W", strconv.Itoa(waitMs), ip)
-	default:
-		sec := (waitMs + 999) / 1000
-		cmd = exec.CommandContext(pCtx, "ping", "-c", "1", "-W", strconv.Itoa(sec), ip)
-	}
-
-	start := time.Now()
-	out, err := cmd.CombinedOutput()
-	elapsed := time.Since(start).Milliseconds()
-
-	if err != nil {
-		return &PingResult{
-			Attempted: true,
-			Reachable: false,
-			Message:   "No ICMP ping reply",
-		}
-	}
-
-	rtt := elapsed
-	if m := pingTimeRegex.FindSubmatch(out); m != nil {
-		if f, perr := strconv.ParseFloat(string(m[1]), 64); perr == nil {
-			rtt = int64(f + 0.5)
-		}
-	}
-	return &PingResult{
-		Attempted: true,
-		Reachable: true,
-		RTTMs:     &rtt,
-		Message:   "Reachable",
-	}
 }

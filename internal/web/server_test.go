@@ -253,21 +253,21 @@ func TestIPSuggestionsAndPollEndpoints(t *testing.T) {
 		t.Fatalf("expected broadcast & localhost suggestions, got: %+v", sugRes.Suggestions)
 	}
 
-	// POST /api/poll should return ok/ping/suggestions cleanly
+	// POST /api/poll with no Art-Net nodes running must return ok=false (not falsely OK via localhost ping)
 	resp, err = http.Post(ts.URL+"/api/poll", "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/poll failed: %v", err)
 	}
 	var pollRes struct {
-		OK          bool               `json:"ok"`
-		Ping        *artnet.PingResult `json:"ping"`
-		Suggestions []IPSuggestion     `json:"suggestions"`
+		OK          bool              `json:"ok"`
+		Nodes       []artnet.PollNode `json:"nodes"`
+		Suggestions []IPSuggestion    `json:"suggestions"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&pollRes); err != nil {
 		t.Fatalf("decode /api/poll failed: %v", err)
 	}
 	resp.Body.Close()
-	if !pollRes.OK || pollRes.Ping == nil || !pollRes.Ping.Attempted || len(pollRes.Suggestions) == 0 {
-		t.Fatalf("unexpected poll result: %+v", pollRes)
+	if pollRes.OK || len(pollRes.Suggestions) == 0 {
+		t.Fatalf("expected ok=false when no Art-Net node replies, got: %+v", pollRes)
 	}
 }

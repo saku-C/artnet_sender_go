@@ -5,7 +5,6 @@ package artnet
 import (
 	"context"
 	"net"
-	"os/exec"
 	"syscall"
 )
 
@@ -29,5 +28,3 @@ func listenUDP4(addr string, reuseAddr bool) (net.PacketConn, error) {
 	}
 	return lc.ListenPacket(context.Background(), "udp4", addr)
 }
-
-func hidePingWindow(_ *exec.Cmd) {}
