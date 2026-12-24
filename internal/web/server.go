@@ -48,6 +48,7 @@ type Server struct {
 
 	autoExit      bool
 	exitGrace     time.Duration
+	shutdownCtx   context.Context
 	clientMu      sync.Mutex
 	activeClients int
 	hadClient     bool
@@ -59,6 +60,7 @@ type Options struct {
 	ListenAddr   string
 	ListenPort   int
 	OnShutdown   func()
+	ShutdownCtx  context.Context
 	AllowSelfUpd bool
 	AutoExit     bool
 	ExitGrace    time.Duration
@@ -76,12 +78,18 @@ func NewServer(manager *state.Manager, opts Options) (*Server, error) {
 		grace = 5 * time.Second
 	}
 
+	shutdownCtx := opts.ShutdownCtx
+	if shutdownCtx == nil {
+		shutdownCtx = context.Background()
+	}
+
 	s := &Server{
 		manager:      manager,
 		mux:          http.NewServeMux(),
 		listenAddr:   opts.ListenAddr,
 		listenPort:   opts.ListenPort,
 		onShutdown:   opts.OnShutdown,
+		shutdownCtx:  shutdownCtx,
 		allowSelfUpd: opts.AllowSelfUpd,
 		autoExit:     opts.AutoExit,
 		exitGrace:    grace,
@@ -442,6 +450,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.shutdownCtx.Done():
+			return
 		case ev, ok := <-ch:
 			if !ok {
 				return
@@ -511,7 +521,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		s.updateMu.Unlock()
 	}()
 
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 
 	release, err := updater.FetchLatestRelease(ctx, version.Version)

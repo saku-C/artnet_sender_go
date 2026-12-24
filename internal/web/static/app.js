@@ -969,9 +969,22 @@
     syncStatus.classList.remove("error");
     eventSource = new EventSource("/api/events");
 
-    eventSource.onopen = () => {
+    let hadDisconnect = false;
+    eventSource.onopen = async () => {
       syncStatus.textContent = "";
       syncStatus.classList.remove("error");
+      if (hadDisconnect) {
+        hadDisconnect = false;
+        try {
+          const freshInfo = await apiRequest("/api/info");
+          if (serverInfo && freshInfo && freshInfo.version && freshInfo.version !== serverInfo.version) {
+            window.location.reload();
+            return;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
     };
 
     eventSource.onmessage = (e) => {
@@ -999,6 +1012,7 @@
     };
 
     eventSource.onerror = () => {
+      hadDisconnect = true;
       syncStatus.textContent = "Reconnecting...";
       syncStatus.classList.add("error");
     };

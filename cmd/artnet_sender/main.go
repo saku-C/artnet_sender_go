@@ -79,6 +79,7 @@ func main() {
 		ListenAddr:   actualAddr,
 		ListenPort:   port,
 		OnShutdown:   stop,
+		ShutdownCtx:  ctx,
 		AllowSelfUpd: isBuiltExecutable(),
 		AutoExit:     enableAutoExit,
 		ExitGrace:    *exitGrace,

@@ -209,7 +209,7 @@ func DownloadExecutable(
 		return errors.New("Download URL must use HTTPS.")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = &http.Client{Timeout: 120 * time.Second}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
