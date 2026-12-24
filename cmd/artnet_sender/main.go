@@ -28,6 +28,8 @@ func main() {
 	ipFlag := flag.String("ip", "", "Initial Art-Net target IPv4 address (default 127.0.0.1)")
 	stateFlag := flag.String("state", "", "Path to a JSON state file to import on startup")
 	noBrowser := flag.Bool("no-browser", false, "Do not open the web browser automatically on startup")
+	autoExit := flag.Bool("auto-exit", true, "Automatically exit when all browser tabs are closed (disabled with -no-browser unless explicitly set)")
+	exitGrace := flag.Duration("exit-grace", 5*time.Second, "Grace period before auto-exit after the last browser tab closes")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
 
@@ -68,11 +70,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	enableAutoExit := *autoExit
+	if *noBrowser && !isFlagPassed("auto-exit") {
+		enableAutoExit = false
+	}
+
 	srv, err := web.NewServer(manager, web.Options{
 		ListenAddr:   actualAddr,
 		ListenPort:   port,
 		OnShutdown:   stop,
 		AllowSelfUpd: isBuiltExecutable(),
+		AutoExit:     enableAutoExit,
+		ExitGrace:    *exitGrace,
 	})
 	if err != nil {
 		log.Fatalf("Failed to initialize web server: %v", err)

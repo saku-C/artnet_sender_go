@@ -27,14 +27,21 @@ var staticFS embed.FS
 
 // Server serves the embedded Web UI, JSON API, and SSE live sync stream.
 type Server struct {
-	manager       *state.Manager
-	mux           *http.ServeMux
-	listenPort    int
-	listenAddr    string
-	onShutdown    func()
-	updateMu      sync.Mutex
-	updating      bool
-	allowSelfUpd  bool
+	manager      *state.Manager
+	mux          *http.ServeMux
+	listenPort   int
+	listenAddr   string
+	onShutdown   func()
+	updateMu     sync.Mutex
+	updating     bool
+	allowSelfUpd bool
+
+	autoExit      bool
+	exitGrace     time.Duration
+	clientMu      sync.Mutex
+	activeClients int
+	hadClient     bool
+	exitTimer     *time.Timer
 }
 
 // Options configures a Server instance.
@@ -43,6 +50,8 @@ type Options struct {
 	ListenPort   int
 	OnShutdown   func()
 	AllowSelfUpd bool
+	AutoExit     bool
+	ExitGrace    time.Duration
 }
 
 // NewServer constructs an HTTP handler for the Art-Net sender UI and API.
@@ -52,6 +61,11 @@ func NewServer(manager *state.Manager, opts Options) (*Server, error) {
 		return nil, err
 	}
 
+	grace := opts.ExitGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+
 	s := &Server{
 		manager:      manager,
 		mux:          http.NewServeMux(),
@@ -59,6 +73,8 @@ func NewServer(manager *state.Manager, opts Options) (*Server, error) {
 		listenPort:   opts.ListenPort,
 		onShutdown:   opts.OnShutdown,
 		allowSelfUpd: opts.AllowSelfUpd,
+		autoExit:     opts.AutoExit,
+		exitGrace:    grace,
 	}
 
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
@@ -235,12 +251,49 @@ func (s *Server) handleExport(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(data)
 }
 
+func (s *Server) onClientConnect() {
+	s.clientMu.Lock()
+	defer s.clientMu.Unlock()
+	s.activeClients++
+	s.hadClient = true
+	if s.exitTimer != nil {
+		s.exitTimer.Stop()
+		s.exitTimer = nil
+	}
+}
+
+func (s *Server) onClientDisconnect() {
+	s.clientMu.Lock()
+	defer s.clientMu.Unlock()
+	if s.activeClients > 0 {
+		s.activeClients--
+	}
+	if s.activeClients == 0 && s.autoExit && s.hadClient && s.onShutdown != nil {
+		if s.exitTimer != nil {
+			s.exitTimer.Stop()
+		}
+		shutdown := s.onShutdown
+		s.exitTimer = time.AfterFunc(s.exitGrace, func() {
+			s.clientMu.Lock()
+			stillEmpty := s.activeClients == 0
+			s.exitTimer = nil
+			s.clientMu.Unlock()
+			if stillEmpty {
+				shutdown()
+			}
+		})
+	}
+}
+
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "Streaming unsupported")
 		return
 	}
+
+	s.onClientConnect()
+	defer s.onClientDisconnect()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

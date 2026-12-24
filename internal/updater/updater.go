@@ -360,6 +360,7 @@ func LaunchWindowsUpdater(currentExe, newExe string, parentPID int) (string, err
 		"-Source", newExe,
 		"-ParentPid", strconv.Itoa(parentPID),
 	)
+	hideConsoleWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(scriptPath)
 		return "", fmt.Errorf("Failed to launch updater process: %w", err)

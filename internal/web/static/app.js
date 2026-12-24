@@ -845,5 +845,12 @@
     connectSSE();
   }
 
+  window.addEventListener("pagehide", () => {
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+  });
+
   init();
 })();

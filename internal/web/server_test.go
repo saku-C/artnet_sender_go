@@ -1,12 +1,15 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/saku-C/artnet_sender_go/internal/artnet"
 	"github.com/saku-C/artnet_sender_go/internal/state"
@@ -134,4 +137,88 @@ func TestFullCRUDImportExportFlow(t *testing.T) {
 		t.Fatalf("POST /api/import failed: %v", err)
 	}
 	resp.Body.Close()
+}
+
+func openSSE(t *testing.T, url string) (cancel func()) {
+	t.Helper()
+	ctx, cancelCtx := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/events", nil)
+	if err != nil {
+		cancelCtx()
+		t.Fatalf("NewRequest failed: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancelCtx()
+		t.Fatalf("GET /api/events failed: %v", err)
+	}
+	// Read the initial state event line so the server has definitely registered the client.
+	br := bufio.NewReader(resp.Body)
+	if _, err := br.ReadString('\n'); err != nil {
+		resp.Body.Close()
+		cancelCtx()
+		t.Fatalf("failed reading initial SSE event: %v", err)
+	}
+	return func() {
+		cancelCtx()
+		resp.Body.Close()
+	}
+}
+
+func TestAutoExitWhenAllTabsClose(t *testing.T) {
+	sender, err := artnet.NewSender()
+	if err != nil {
+		t.Fatalf("NewSender failed: %v", err)
+	}
+	defer sender.Stop()
+
+	shutdownCh := make(chan struct{}, 1)
+	mgr := state.NewManager(sender)
+	srv, err := NewServer(mgr, Options{
+		ListenAddr: "127.0.0.1:0",
+		ListenPort: 8080,
+		AutoExit:   true,
+		ExitGrace:  120 * time.Millisecond,
+		OnShutdown: func() {
+			select {
+			case shutdownCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Two tabs open (e.g. PC + smartphone)
+	closeTab1 := openSSE(t, ts.URL)
+	closeTab2 := openSSE(t, ts.URL)
+
+	// Closing tab 1 must NOT trigger shutdown while tab 2 is open
+	closeTab1()
+	select {
+	case <-shutdownCh:
+		t.Fatal("shutdown fired while second tab was still open")
+	case <-time.After(220 * time.Millisecond):
+	}
+
+	// Closing tab 2, then reconnecting within grace (F5 reload) must cancel shutdown
+	closeTab2()
+	time.Sleep(40 * time.Millisecond)
+	closeReloaded := openSSE(t, ts.URL)
+	select {
+	case <-shutdownCh:
+		t.Fatal("shutdown fired despite reload reconnection within grace period")
+	case <-time.After(220 * time.Millisecond):
+	}
+
+	// Closing the last remaining tab triggers shutdown after grace period
+	closeReloaded()
+	select {
+	case <-shutdownCh:
+	case <-time.After(600 * time.Millisecond):
+		t.Fatal("expected auto-exit shutdown after all tabs closed")
+	}
 }

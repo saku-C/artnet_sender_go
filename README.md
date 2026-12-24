@@ -20,11 +20,12 @@ go run ./cmd/artnet_sender
 
 ### バイナリをビルドして起動
 ```bash
-go build -o artnet_sender_go.exe ./cmd/artnet_sender
+# Windows (コンソールウィンドウを表示せず起動)
+go build -ldflags "-s -w -H=windowsgui" -o artnet_sender_go.exe ./cmd/artnet_sender
 ./artnet_sender_go.exe
 ```
 
-起動すると自動でブラウザが開き、コンソールにローカル URL とスマホ接続用の LAN URL が表示されます。
+起動すると自動でブラウザが開きます（開いているブラウザタブがすべて閉じられると、リロード猶予 5 秒後に自動でプロセスも終了します）。
 
 ```text
 artnet_sender_go v0.1.0
@@ -40,7 +41,9 @@ Press Ctrl+C to stop.
 | `-addr` | `:8080` | Web UI の待ち受けアドレス（`127.0.0.1:8080` でローカル限定に可能。デフォルト `:8080` が使用中の場合は自動で空きポートにフォールバック） |
 | `-ip` | `127.0.0.1` | 起動時の Art-Net 送信先 IPv4 アドレス |
 | `-state` | `""` | 起動時に読み込む JSON 状態ファイルのパス |
-| `-no-browser` | `false` | 起動時にブラウザを自動で開かない |
+| `-no-browser` | `false` | 起動時にブラウザを自動で開かない（明示しない限り `-auto-exit` も無効化） |
+| `-auto-exit` | `true` | 接続中の全ブラウザタブが閉じられたら自動終了する |
+| `-exit-grace` | `5s` | 最後のタブが閉じてから自動終了するまでの猶予時間（リロード対策） |
 | `-version` | `false` | バージョンを表示して終了 |
 
 ---
@@ -107,8 +110,8 @@ Press Ctrl+C to stop.
 # ユニットテスト実行
 go test -v ./...
 
-# Windows 向け単一 .exe ビルド
-go build -ldflags "-s -w" -o dist/artnet_sender_go_windows_amd64.exe ./cmd/artnet_sender
+# Windows 向け単一 .exe ビルド（ターミナル非表示）
+go build -ldflags "-s -w -H=windowsgui" -o dist/artnet_sender_go_windows_amd64.exe ./cmd/artnet_sender
 ```
 
 ### GitHub Releases での自動ビルド・配布

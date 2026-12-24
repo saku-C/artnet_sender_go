@@ -51,8 +51,8 @@ jobs:
           fi
           LDFLAGS="-s -w -X github.com/saku-C/artnet_sender_go/internal/version.Version=${VERSION}"
 
-          GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_windows_amd64.exe ./cmd/artnet_sender
-          GOOS=windows GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_windows_arm64.exe ./cmd/artnet_sender
+          GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS -H=windowsgui" -o dist/artnet_sender_go_windows_amd64.exe ./cmd/artnet_sender
+          GOOS=windows GOARCH=arm64 go build -ldflags "$LDFLAGS -H=windowsgui" -o dist/artnet_sender_go_windows_arm64.exe ./cmd/artnet_sender
           GOOS=darwin  GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_darwin_arm64      ./cmd/artnet_sender
           GOOS=darwin  GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_darwin_amd64      ./cmd/artnet_sender
           GOOS=linux   GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_linux_amd64       ./cmd/artnet_sender
