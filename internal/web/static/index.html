@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Simple ArtNet Sender (Go)</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Control Bar -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <span class="brand-title">ArtNet Sender</span>
+        <span id="version-badge" class="badge">v0.1.0</span>
+        <span id="live-badge" class="live-badge connecting" title="Real-time sync status">
+          <span class="dot"></span>
+          <span id="live-text">Connecting</span>
+        </span>
+      </div>
+
+      <form id="ip-form" class="ip-group" autocomplete="off">
+        <label for="target-ip" class="field-label">Target IP</label>
+        <input id="target-ip" type="text" inputmode="decimal" value="127.0.0.1" spellcheck="false" aria-label="Target IP">
+        <button type="submit" class="btn btn-primary">Apply</button>
+      </form>
+
+      <div class="action-group">
+        <button id="btn-add-fader" type="button" class="btn btn-accent">+ Add Fader</button>
+        <button id="btn-import" type="button" class="btn">Import JSON</button>
+        <input id="import-file-input" type="file" accept=".json,application/json" hidden>
+        <button id="btn-export" type="button" class="btn">Export JSON</button>
+        <button id="btn-mobile" type="button" class="btn">Mobile / QR</button>
+        <button id="btn-update" type="button" class="btn">Update</button>
+      </div>
+    </header>
+
+    <!-- Page Management Bar -->
+    <section class="page-bar">
+      <div id="page-tabs" class="page-tabs" role="tablist" aria-label="Fader Pages"></div>
+      <div class="page-controls">
+        <form id="rename-page-form" class="rename-group" autocomplete="off">
+          <label for="page-name-input" class="field-label">Page</label>
+          <input id="page-name-input" type="text" aria-label="Page Name">
+          <button type="submit" class="btn btn-sm">Rename</button>
+        </form>
+        <button id="btn-add-page" type="button" class="btn btn-sm">+ Page</button>
+        <button id="btn-delete-page" type="button" class="btn btn-sm btn-danger">Delete Page</button>
+      </div>
+    </section>
+
+    <!-- Status Strip -->
+    <div id="status-bar" class="status-bar">
+      <span id="status-text">Target: 127.0.0.1:6454</span>
+      <span class="hint-text">Multi-touch faders &bull; Wheel to scroll horizontally</span>
+    </div>
+
+    <!-- Main Fader Deck -->
+    <main id="fader-deck" class="fader-deck" aria-label="DMX Faders">
+      <div id="fader-strip" class="fader-strip"></div>
+      <div id="empty-state" class="empty-state" hidden>
+        <p>このページにフェーダがありません。</p>
+        <button id="btn-empty-add" type="button" class="btn btn-accent">+ Add Fader</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Mobile / QR Modal -->
+  <div id="mobile-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="mobile-modal-title">
+      <div class="modal-header">
+        <h2 id="mobile-modal-title">スマートフォン / タブレットから操作</h2>
+        <button id="btn-close-modal" type="button" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">PC と同じ Wi-Fi (LAN) に接続したスマホで QR コードを読み取るか、URL をブラウザで開くとリアルタイム同期でフェーダを操作できます。</p>
+        <div id="qr-container" class="qr-container"></div>
+        <div id="lan-url-list" class="lan-url-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update Modal -->
+  <div id="update-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+      <div class="modal-header">
+        <h2 id="update-modal-title">Update</h2>
+        <button id="btn-close-update-modal" type="button" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <div id="update-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/qr.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

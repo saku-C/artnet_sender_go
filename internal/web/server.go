@@ -1,0 +1,479 @@
+package web
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/saku-C/artnet_sender_go/internal/artnet"
+	"github.com/saku-C/artnet_sender_go/internal/state"
+	"github.com/saku-C/artnet_sender_go/internal/updater"
+	"github.com/saku-C/artnet_sender_go/internal/version"
+)
+
+//go:embed static/*
+var staticFS embed.FS
+
+// Server serves the embedded Web UI, JSON API, and SSE live sync stream.
+type Server struct {
+	manager       *state.Manager
+	mux           *http.ServeMux
+	listenPort    int
+	listenAddr    string
+	onShutdown    func()
+	updateMu      sync.Mutex
+	updating      bool
+	allowSelfUpd  bool
+}
+
+// Options configures a Server instance.
+type Options struct {
+	ListenAddr   string
+	ListenPort   int
+	OnShutdown   func()
+	AllowSelfUpd bool
+}
+
+// NewServer constructs an HTTP handler for the Art-Net sender UI and API.
+func NewServer(manager *state.Manager, opts Options) (*Server, error) {
+	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Server{
+		manager:      manager,
+		mux:          http.NewServeMux(),
+		listenAddr:   opts.ListenAddr,
+		listenPort:   opts.ListenPort,
+		onShutdown:   opts.OnShutdown,
+		allowSelfUpd: opts.AllowSelfUpd,
+	}
+
+	s.mux.HandleFunc("GET /api/info", s.handleInfo)
+	s.mux.HandleFunc("GET /api/state", s.handleGetState)
+	s.mux.HandleFunc("PUT /api/target-ip", s.handleSetTargetIP)
+	s.mux.HandleFunc("POST /api/pages", s.handleAddPage)
+	s.mux.HandleFunc("PUT /api/pages/{pageID}", s.handleRenamePage)
+	s.mux.HandleFunc("DELETE /api/pages/{pageID}", s.handleDeletePage)
+	s.mux.HandleFunc("POST /api/pages/{pageID}/faders", s.handleAddFader)
+	s.mux.HandleFunc("PATCH /api/pages/{pageID}/faders/{faderID}", s.handleUpdateFader)
+	s.mux.HandleFunc("DELETE /api/pages/{pageID}/faders/{faderID}", s.handleDeleteFader)
+	s.mux.HandleFunc("POST /api/import", s.handleImport)
+	s.mux.HandleFunc("GET /api/export", s.handleExport)
+	s.mux.HandleFunc("GET /api/events", s.handleEvents)
+	s.mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
+	s.mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
+
+	fileServer := http.FileServer(http.FS(sub))
+	s.mux.Handle("/", fileServer)
+
+	return s, nil
+}
+
+// Handler returns the root http.Handler.
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	port := s.listenPort
+	if port == 0 && r.Host != "" {
+		if _, p, err := net.SplitHostPort(r.Host); err == nil {
+			fmt.Sscanf(p, "%d", &port)
+		}
+	}
+	lanURLs := DiscoverLANURLs(port)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":               version.Version,
+		"artnet_port":           artnet.Port,
+		"listen_addr":           s.listenAddr,
+		"listen_port":           port,
+		"lan_urls":              lanURLs,
+		"self_update_supported": s.allowSelfUpd && runtime.GOOS == "windows",
+		"repo_url":              "https://github.com/" + updater.GitHubRepo,
+	})
+}
+
+func (s *Server) handleGetState(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.manager.Snapshot())
+}
+
+func (s *Server) handleSetTargetIP(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TargetIP string `json:"target_ip"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := s.manager.SetTargetIP(body.TargetIP)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleAddPage(w http.ResponseWriter, _ *http.Request) {
+	page, snap := s.manager.AddPage()
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"page":     page,
+		"snapshot": snap,
+	})
+}
+
+func (s *Server) handleRenamePage(w http.ResponseWriter, r *http.Request) {
+	pageID := r.PathValue("pageID")
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := s.manager.RenamePage(pageID, body.Name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleDeletePage(w http.ResponseWriter, r *http.Request) {
+	pageID := r.PathValue("pageID")
+	snap, err := s.manager.DeletePage(pageID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleAddFader(w http.ResponseWriter, r *http.Request) {
+	pageID := r.PathValue("pageID")
+	fader, snap, err := s.manager.AddFader(pageID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"fader":    fader,
+		"snapshot": snap,
+	})
+}
+
+func (s *Server) handleUpdateFader(w http.ResponseWriter, r *http.Request) {
+	pageID := r.PathValue("pageID")
+	faderID := r.PathValue("faderID")
+	var patch state.FaderPatch
+	if err := decodeJSONBody(r, &patch); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	fader, err := s.manager.UpdateFader(pageID, faderID, patch)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fader": fader})
+}
+
+func (s *Server) handleDeleteFader(w http.ResponseWriter, r *http.Request) {
+	pageID := r.PathValue("pageID")
+	faderID := r.PathValue("faderID")
+	snap, err := s.manager.DeleteFader(pageID, faderID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Failed to read request body: %v", err))
+		return
+	}
+	snap, err := s.manager.ImportJSON(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleExport(w http.ResponseWriter, _ *http.Request) {
+	data, err := s.manager.ExportJSON()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="artnet_sender_state.json"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "Streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	subID, ch := s.manager.Subscribe()
+	defer s.manager.Unsubscribe(subID)
+
+	sendEvent := func(ev state.Event) bool {
+		payload, err := json.Marshal(ev)
+		if err != nil {
+			return false
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	// Send initial full snapshot immediately.
+	initial := s.manager.Snapshot()
+	lastErrSeen := initial.LastError
+	if !sendEvent(state.Event{Type: "state", Snapshot: &initial}) {
+		return
+	}
+
+	statusTicker := time.NewTicker(1 * time.Second)
+	defer statusTicker.Stop()
+	pingTicker := time.NewTicker(20 * time.Second)
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if ev.Snapshot != nil {
+				lastErrSeen = ev.Snapshot.LastError
+			}
+			if !sendEvent(ev) {
+				return
+			}
+		case <-statusTicker.C:
+			snap := s.manager.Snapshot()
+			if snap.LastError != lastErrSeen {
+				lastErrSeen = snap.LastError
+				if !sendEvent(state.Event{Type: "state", Snapshot: &snap}) {
+					return
+				}
+			}
+		case <-pingTicker.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+
+	release, err := updater.FetchLatestRelease(ctx, version.Version)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	newer, err := updater.IsNewerVersion(release.Version, version.Version)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current_version":       version.Version,
+		"update_available":      newer,
+		"self_update_supported": s.allowSelfUpd && runtime.GOOS == "windows",
+		"release":               release,
+	})
+}
+
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if !s.allowSelfUpd || runtime.GOOS != "windows" {
+		writeError(w, http.StatusBadRequest, "Automatic self-update is only available in built Windows executables.")
+		return
+	}
+
+	s.updateMu.Lock()
+	if s.updating {
+		s.updateMu.Unlock()
+		writeError(w, http.StatusConflict, "An update is already in progress.")
+		return
+	}
+	s.updating = true
+	s.updateMu.Unlock()
+	defer func() {
+		s.updateMu.Lock()
+		s.updating = false
+		s.updateMu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+
+	release, err := updater.FetchLatestRelease(ctx, version.Version)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	newer, err := updater.IsNewerVersion(release.Version, version.Version)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !newer {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "up_to_date", "version": version.Version})
+		return
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to resolve executable path: %v", err))
+		return
+	}
+	newExePath := exePath + ".update"
+	if err := updater.DownloadExecutable(ctx, nil, release.DownloadURL, newExePath, release.AssetSize, true, nil); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	if _, err := updater.LaunchWindowsUpdater(exePath, newExePath, os.Getpid()); err != nil {
+		_ = os.Remove(newExePath)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "restarting",
+		"version": release.Version,
+	})
+
+	if s.onShutdown != nil {
+		go func() {
+			time.Sleep(400 * time.Millisecond)
+			s.onShutdown()
+		}()
+	}
+}
+
+// DiscoverLANURLs finds non-loopback IPv4 interface addresses so smartphones on the same LAN can connect.
+func DiscoverLANURLs(port int) []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var urls []string
+	seen := make(map[string]struct{})
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil {
+				continue
+			}
+			ip4 := ip.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			s := ip4.String()
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			if port > 0 {
+				urls = append(urls, fmt.Sprintf("http://%s:%d", s, port))
+			} else {
+				urls = append(urls, fmt.Sprintf("http://%s", s))
+			}
+		}
+	}
+	sort.Slice(urls, func(i, j int) bool {
+		// Prefer common private LAN ranges (192.168.*, 10.*, 172.16-31.*).
+		return lanPriority(urls[i]) < lanPriority(urls[j])
+	})
+	return urls
+}
+
+func lanPriority(u string) int {
+	switch {
+	case strings.HasPrefix(u, "http://192.168."):
+		return 0
+	case strings.HasPrefix(u, "http://10."):
+		return 1
+	case strings.HasPrefix(u, "http://172."):
+		return 2
+	default:
+		return 3
+	}
+}
+
+func decodeJSONBody(r *http.Request, dst any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("Invalid JSON payload: %v", err)
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}

@@ -1,0 +1,72 @@
+name: Test, Build, and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit tests
+        run: go test -race -v ./...
+
+  build-and-release:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build cross-platform binaries
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="dev"
+          fi
+          LDFLAGS="-s -w -X github.com/saku-C/artnet_sender_go/internal/version.Version=${VERSION}"
+
+          GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_windows_amd64.exe ./cmd/artnet_sender
+          GOOS=windows GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_windows_arm64.exe ./cmd/artnet_sender
+          GOOS=darwin  GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_darwin_arm64      ./cmd/artnet_sender
+          GOOS=darwin  GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_darwin_amd64      ./cmd/artnet_sender
+          GOOS=linux   GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_linux_amd64       ./cmd/artnet_sender
+          GOOS=linux   GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/artnet_sender_go_linux_arm64       ./cmd/artnet_sender
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artnet_sender_go-binaries
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
