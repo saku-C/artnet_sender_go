@@ -12,8 +12,7 @@
     <header class="top-bar">
       <form id="ip-form" class="inline-group" autocomplete="off">
         <label for="target-ip" class="ttk-label">Target IP</label>
-        <input id="target-ip" class="ttk-entry ip-entry" type="text" inputmode="decimal" value="127.0.0.1" spellcheck="false" aria-label="Target IP">
-        <button type="submit" class="ttk-btn">Apply</button>
+        <input id="target-ip" class="ttk-entry ip-entry" type="text" inputmode="decimal" value="127.0.0.1" spellcheck="false" aria-label="Target IP" title="Enter またはフォーカスアウトで適用">
       </form>
 
       <div class="inline-group fader-action-group">
@@ -36,8 +35,7 @@
     <section class="page-bar">
       <form id="rename-page-form" class="inline-group" autocomplete="off">
         <label for="page-name-input" class="ttk-label">Page</label>
-        <input id="page-name-input" class="ttk-entry page-entry" type="text" aria-label="Page Name">
-        <button type="submit" class="ttk-btn">Rename</button>
+        <input id="page-name-input" class="ttk-entry page-entry" type="text" aria-label="Page Name" title="Enter またはフォーカスアウトでページ名を変更">
       </form>
 
       <div class="inline-group page-btn-group">
@@ -57,6 +55,9 @@
       <div id="page-tabs" class="notebook-tabs" role="tablist" aria-label="Fader Pages"></div>
       <main id="fader-deck" class="notebook-pane" aria-label="DMX Faders">
         <div id="fader-strip" class="fader-strip"></div>
+        <div id="empty-hint" class="empty-hint" hidden>
+          <span>「+ Add Fader」を押してフェーダを追加</span>
+        </div>
       </main>
     </section>
   </div>

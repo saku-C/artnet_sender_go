@@ -39,6 +39,7 @@
   const syncStatus = document.getElementById("sync-status");
   const faderDeck = document.getElementById("fader-deck");
   const faderStrip = document.getElementById("fader-strip");
+  const emptyHint = document.getElementById("empty-hint");
   const toastEl = document.getElementById("toast");
 
   const mobileModal = document.getElementById("mobile-modal");
@@ -502,8 +503,10 @@
     const cur = currentPage();
     faderStrip.innerHTML = "";
     if (!cur || !cur.faders.length) {
+      emptyHint.hidden = false;
       return;
     }
+    emptyHint.hidden = true;
     const frag = document.createDocumentFragment();
     for (const fader of cur.faders) {
       frag.appendChild(buildFaderCard(cur.id, fader));
@@ -522,8 +525,15 @@
   }, { passive: false });
 
   // Actions
-  ipForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  let committingIp = false;
+  async function commitTargetIp() {
+    if (committingIp) return;
+    const raw = targetIpInput.value.trim();
+    if (appState && raw === appState.target_ip) {
+      targetIpInput.value = appState.target_ip;
+      return;
+    }
+    committingIp = true;
     try {
       const snap = await apiRequest("/api/target-ip", {
         method: "PUT",
@@ -535,8 +545,17 @@
     } catch (err) {
       showToast(`Invalid IP: ${err.message}`, true);
       if (appState) targetIpInput.value = appState.target_ip;
+    } finally {
+      committingIp = false;
     }
+  }
+
+  ipForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await commitTargetIp();
+    targetIpInput.blur();
   });
+  targetIpInput.addEventListener("blur", commitTargetIp);
 
   btnAddFader.addEventListener("click", async () => {
     const cur = currentPage();
@@ -563,22 +582,38 @@
     }
   });
 
-  renamePageForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  let committingPageName = false;
+  async function commitPageName() {
+    if (committingPageName) return;
     const cur = currentPage();
     if (!cur) return;
+    const trimmed = pageNameInput.value.trim();
+    if (!trimmed || trimmed === cur.name) {
+      pageNameInput.value = cur.name;
+      return;
+    }
+    committingPageName = true;
     try {
       const snap = await apiRequest(`/api/pages/${encodeURIComponent(cur.id)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: pageNameInput.value }),
+        body: JSON.stringify({ name: trimmed }),
       });
-      pageNameInput.blur();
-      applySnapshot(snap, cur.id);
+      applySnapshot(snap, activePageId);
     } catch (err) {
+      pageNameInput.value = cur.name;
       showToast(err.message, true);
+    } finally {
+      committingPageName = false;
     }
+  }
+
+  renamePageForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await commitPageName();
+    pageNameInput.blur();
   });
+  pageNameInput.addEventListener("blur", commitPageName);
 
   btnDeletePage.addEventListener("click", async () => {
     const cur = currentPage();
