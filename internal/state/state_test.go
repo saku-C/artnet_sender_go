@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -224,5 +225,61 @@ func TestManagerImportPreservesStateOnError(t *testing.T) {
 	u := sender.SnapshotUniverses()
 	if u[0][0] != 0 || u[0][1] != 200 {
 		t.Fatalf("expected replaced DMX state ch1=0 ch2=200, got ch1=%d ch2=%d", u[0][0], u[0][1])
+	}
+}
+
+func TestExportJSONStrictUpstreamSchemaCompatibility(t *testing.T) {
+	sender, err := artnet.NewSender()
+	if err != nil {
+		t.Fatalf("NewSender failed: %v", err)
+	}
+	defer sender.Stop()
+
+	mgr := NewManager(sender)
+
+	// Case 1: Initial empty page must export "faders": [] (never null) and contain no extra keys.
+	rawEmpty, err := mgr.ExportJSON()
+	if err != nil {
+		t.Fatalf("ExportJSON (empty) failed: %v", err)
+	}
+	if !strings.Contains(string(rawEmpty), `"faders": []`) {
+		t.Fatalf("expected empty faders array [], got:\n%s", string(rawEmpty))
+	}
+	if _, err := ParseStateJSON(rawEmpty); err != nil {
+		t.Fatalf("exported empty state failed strict upstream parser: %v", err)
+	}
+
+	// Case 2: Multi-page populated state must contain ONLY upstream keys (no internal IDs/port/last_error).
+	p1 := mgr.Snapshot().Pages[0].ID
+	f1, _, _ := mgr.AddFader(p1)
+	name := "Spot 1"
+	val := 180
+	_, _ = mgr.UpdateFader(p1, f1.ID, FaderPatch{Name: &name, Value: &val})
+	p2, _ := mgr.AddPage()
+	_, _ = mgr.RenamePage(p2.ID, "SFX")
+
+	rawFull, err := mgr.ExportJSON()
+	if err != nil {
+		t.Fatalf("ExportJSON (full) failed: %v", err)
+	}
+	if _, err := ParseStateJSON(rawFull); err != nil {
+		t.Fatalf("exported full state failed strict upstream parser: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(rawFull, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	if len(decoded) != 2 {
+		t.Fatalf("expected only target_ip and pages at root, got keys: %v", decoded)
+	}
+	pages := decoded["pages"].([]any)
+	p0 := pages[0].(map[string]any)
+	if len(p0) != 2 {
+		t.Fatalf("expected only name and faders in page, got: %v", p0)
+	}
+	fader0 := p0["faders"].([]any)[0].(map[string]any)
+	if len(fader0) != 4 {
+		t.Fatalf("expected only name/universe/channel/value in fader, got: %v", fader0)
 	}
 }
