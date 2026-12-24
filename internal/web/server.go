@@ -25,6 +25,13 @@ import (
 //go:embed static/*
 var staticFS embed.FS
 
+// IPSuggestion represents an autocomplete suggestion for the Target IP input.
+type IPSuggestion struct {
+	IP    string `json:"ip"`
+	Label string `json:"label"`
+	Kind  string `json:"kind"` // "node", "broadcast", "localhost"
+}
+
 // Server serves the embedded Web UI, JSON API, and SSE live sync stream.
 type Server struct {
 	manager      *state.Manager
@@ -35,6 +42,9 @@ type Server struct {
 	updateMu     sync.Mutex
 	updating     bool
 	allowSelfUpd bool
+
+	nodesMu         sync.Mutex
+	discoveredNodes []artnet.PollNode
 
 	autoExit      bool
 	exitGrace     time.Duration
@@ -79,8 +89,8 @@ func NewServer(manager *state.Manager, opts Options) (*Server, error) {
 
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/state", s.handleGetState)
+	s.mux.HandleFunc("GET /api/ip-suggestions", s.handleIPSuggestions)
 	s.mux.HandleFunc("PUT /api/target-ip", s.handleSetTargetIP)
-	s.mux.HandleFunc("PUT /api/send-mode", s.handleSetSendMode)
 	s.mux.HandleFunc("POST /api/poll", s.handlePoll)
 	s.mux.HandleFunc("POST /api/pages", s.handleAddPage)
 	s.mux.HandleFunc("PUT /api/pages/{pageID}", s.handleRenamePage)
@@ -128,6 +138,65 @@ func (s *Server) handleGetState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.manager.Snapshot())
 }
 
+func (s *Server) buildIPSuggestions() []IPSuggestion {
+	s.nodesMu.Lock()
+	nodes := append([]artnet.PollNode(nil), s.discoveredNodes...)
+	s.nodesMu.Unlock()
+
+	var out []IPSuggestion
+	seen := make(map[string]struct{})
+	add := func(ip, label, kind string) {
+		if _, ok := seen[ip]; ok {
+			return
+		}
+		seen[ip] = struct{}{}
+		out = append(out, IPSuggestion{IP: ip, Label: label, Kind: kind})
+	}
+
+	// 1. Discovered Art-Net nodes from ArtPoll
+	for _, n := range nodes {
+		name := n.ShortName
+		if name == "" {
+			name = n.LongName
+		}
+		if name == "" {
+			name = "Art-Net Node"
+		}
+		label := "ArtPoll · " + name
+		if len(n.OutputUniverses) > 0 {
+			uStrs := make([]string, len(n.OutputUniverses))
+			for i, u := range n.OutputUniverses {
+				uStrs[i] = fmt.Sprintf("%d", u)
+			}
+			label += " (U:" + strings.Join(uStrs, ",") + ")"
+		}
+		add(n.IP, label, "node")
+	}
+
+	// 2. Subnet-directed broadcasts for each active network interface (supports multi-NIC)
+	for _, bi := range artnet.BroadcastInterfaces() {
+		label := "Broadcast"
+		if bi.Interface != "" {
+			label = fmt.Sprintf("Broadcast · %s", bi.Interface)
+		}
+		add(bi.IP, label, "broadcast")
+	}
+
+	// 3. Global limited broadcast
+	add(artnet.DefaultBroadcastIP, "Broadcast · All", "broadcast")
+
+	// 4. Localhost
+	add(artnet.DefaultTargetIP, "Localhost", "localhost")
+
+	return out
+}
+
+func (s *Server) handleIPSuggestions(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"suggestions": s.buildIPSuggestions(),
+	})
+}
+
 func (s *Server) handleSetTargetIP(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TargetIP string `json:"target_ip"`
@@ -144,41 +213,46 @@ func (s *Server) handleSetTargetIP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
-func (s *Server) handleSetSendMode(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Mode string `json:"mode"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	snap, err := s.manager.SetSendMode(body.Mode)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, snap)
-}
-
 func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		BroadcastScan bool `json:"broadcast_scan"`
-	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-	}
 	snap := s.manager.Snapshot()
-	broadcastScan := body.BroadcastScan || snap.SendMode == state.SendModeBroadcast
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
-	res, err := artnet.Poll(ctx, snap.TargetIP, broadcastScan, 1200*time.Millisecond)
+	res, err := artnet.Poll(ctx, snap.TargetIP, 1200*time.Millisecond)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+
+	// Cache discovered Art-Net nodes so Target IP autocomplete immediately lists them.
+	if len(res.Nodes) > 0 {
+		s.nodesMu.Lock()
+		merged := make(map[string]artnet.PollNode, len(s.discoveredNodes)+len(res.Nodes))
+		for _, existing := range s.discoveredNodes {
+			merged[existing.IP] = existing
+		}
+		for _, found := range res.Nodes {
+			merged[found.IP] = found
+		}
+		next := make([]artnet.PollNode, 0, len(merged))
+		for _, n := range merged {
+			next = append(next, n)
+		}
+		sort.Slice(next, func(i, j int) bool { return next[i].IP < next[j].IP })
+		s.discoveredNodes = next
+		s.nodesMu.Unlock()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                res.OK,
+		"target_artpoll_ok": res.TargetArtPollOK,
+		"is_broadcast":      res.IsBroadcast,
+		"target_ip":         res.TargetIP,
+		"nodes":             res.Nodes,
+		"ping":              res.Ping,
+		"suggestions":       s.buildIPSuggestions(),
+	})
 }
 
 func (s *Server) handleAddPage(w http.ResponseWriter, _ *http.Request) {

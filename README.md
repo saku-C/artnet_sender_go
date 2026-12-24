@@ -50,11 +50,10 @@ Press Ctrl+C to stop.
 
 ## 主な機能
 
-### 接続（Art-Net UDP 6454 / 40Hz・Unicast / Broadcast・ArtPoll）
-- プルダウンで **Unicast** / **Broadcast** を切り替えられます。
-  - `Broadcast` に切り替えると送信先が `255.255.255.255`（サブネットブロードキャスト手入力も可）になり、`Unicast` に戻すと直前のユニキャスト IP が復元されます。
-- 上部の `Target IP` 欄に送信先 IPv4 アドレスを入力し、Enter（またはフォーカスアウト）で適用されます。
-- `ArtPoll` ボタンで Art-Net 規格の **`ArtPoll` (`0x2000`) / `ArtPollReply` (`0x2100`)** によるノード生存確認・LAN 内探索（Unicast 時は ICMP Ping も併用）を実行できます。検出したノードは `Use` ボタンでそのまま送信先に設定できます。
+### 接続（Art-Net UDP 6454 / 40Hz・ブロードキャスト・ArtPoll）
+- 上部の `Target IP` 欄をクリック / 入力すると、**各ネットワークインターフェースのブロードキャストアドレス**（複数 NIC 対応）、**`255.255.255.255`**、`127.0.0.1`、および **`ArtPoll` で検出された Art-Net ノード**がサジェスト表示されます。
+- 選択または Enter / フォーカスアウトで即座に適用されます（UDP ソケットは `SO_BROADCAST` 有効）。
+- `ArtPoll` ボタンを押すと Art-Net 規格の `ArtPoll` (`0x2000`) / `ArtPollReply` (`0x2100`)（およびユニキャスト時の ICMP Ping）を実行し、ボタン横に `OK` / `Failed` を表示します。検出されたノードは自動的に `Target IP` のサジェストに追加されます。
 - ポートは Art-Net 標準の UDP `6454`、送信レートは `40Hz`（25ms 間隔）です。
 
 ### スマートフォン / タブレット操作（LAN 同期）

@@ -22,9 +22,10 @@
 
   // DOM references
   const ipForm = document.getElementById("ip-form");
-  const sendModeSelect = document.getElementById("send-mode");
   const targetIpInput = document.getElementById("target-ip");
+  const ipSuggestionsEl = document.getElementById("ip-suggestions");
   const btnPoll = document.getElementById("btn-poll");
+  const pollResultEl = document.getElementById("poll-result");
   const btnAddFader = document.getElementById("btn-add-fader");
   const btnImport = document.getElementById("btn-import");
   const importFileInput = document.getElementById("import-file-input");
@@ -48,10 +49,6 @@
   const btnCloseModal = document.getElementById("btn-close-modal");
   const qrContainer = document.getElementById("qr-container");
   const lanUrlList = document.getElementById("lan-url-list");
-
-  const pollModal = document.getElementById("poll-modal");
-  const btnClosePollModal = document.getElementById("btn-close-poll-modal");
-  const pollModalBody = document.getElementById("poll-modal-body");
 
   const updateModal = document.getElementById("update-modal");
   const btnCloseUpdateModal = document.getElementById("btn-close-update-modal");
@@ -97,8 +94,7 @@
       statusText.textContent = appState.last_error;
     } else {
       statusBar.classList.remove("error");
-      const modeLabel = appState.send_mode === "broadcast" ? " (Broadcast)" : "";
-      statusText.textContent = `Target: ${appState.target_ip}:${appState.port}${modeLabel}`;
+      statusText.textContent = `Target: ${appState.target_ip}:${appState.port}`;
     }
   }
 
@@ -120,9 +116,6 @@
 
     if (document.activeElement !== targetIpInput) {
       targetIpInput.value = snap.target_ip;
-    }
-    if (snap.send_mode && sendModeSelect.value !== snap.send_mode) {
-      sendModeSelect.value = snap.send_mode;
     }
     updateStatusBar();
     renderPages();
@@ -542,7 +535,89 @@
     }
   }, { passive: false });
 
-  // Actions
+  // Target IP suggestions & commit
+  let ipSuggestions = [];
+  let visibleSuggestions = [];
+  let activeSuggestionIdx = -1;
+  let ipTypedSinceFocus = false;
+
+  function clearPollResult() {
+    pollResultEl.textContent = "";
+    pollResultEl.className = "poll-result";
+    pollResultEl.title = "";
+  }
+
+  async function refreshIpSuggestions() {
+    try {
+      const res = await apiRequest("/api/ip-suggestions");
+      if (res && Array.isArray(res.suggestions)) {
+        ipSuggestions = res.suggestions;
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  function closeIpSuggestions() {
+    ipSuggestionsEl.hidden = true;
+    targetIpInput.setAttribute("aria-expanded", "false");
+    activeSuggestionIdx = -1;
+  }
+
+  function renderIpSuggestions() {
+    const query = ipTypedSinceFocus ? targetIpInput.value.trim().toLowerCase() : "";
+    visibleSuggestions = ipSuggestions.filter((item) => {
+      if (!query) return true;
+      return item.ip.toLowerCase().includes(query) || item.label.toLowerCase().includes(query);
+    });
+
+    if (!visibleSuggestions.length) {
+      closeIpSuggestions();
+      return;
+    }
+
+    if (activeSuggestionIdx >= visibleSuggestions.length) {
+      activeSuggestionIdx = visibleSuggestions.length - 1;
+    }
+
+    ipSuggestionsEl.innerHTML = "";
+    visibleSuggestions.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "ip-suggest-item" + (idx === activeSuggestionIdx ? " active" : "");
+      row.setAttribute("role", "option");
+      row.dataset.kind = item.kind;
+
+      const ipSpan = document.createElement("span");
+      ipSpan.className = "ip-suggest-ip";
+      ipSpan.textContent = item.ip;
+
+      const lblSpan = document.createElement("span");
+      lblSpan.className = "ip-suggest-label";
+      lblSpan.textContent = item.label;
+
+      row.append(ipSpan, lblSpan);
+
+      // Select before input blur fires
+      row.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        selectIpSuggestion(item.ip);
+      });
+
+      ipSuggestionsEl.appendChild(row);
+    });
+
+    ipSuggestionsEl.hidden = false;
+    targetIpInput.setAttribute("aria-expanded", "true");
+  }
+
+  async function selectIpSuggestion(ip) {
+    targetIpInput.value = ip;
+    ipTypedSinceFocus = false;
+    closeIpSuggestions();
+    await commitTargetIp();
+    targetIpInput.blur();
+  }
+
   let committingIp = false;
   async function commitTargetIp() {
     if (committingIp) return;
@@ -559,6 +634,7 @@
         body: JSON.stringify({ target_ip: targetIpInput.value }),
       });
       targetIpInput.value = snap.target_ip;
+      clearPollResult();
       applySnapshot(snap, activePageId);
     } catch (err) {
       showToast(`Invalid IP: ${err.message}`, true);
@@ -568,185 +644,90 @@
     }
   }
 
+  targetIpInput.addEventListener("focus", async () => {
+    ipTypedSinceFocus = false;
+    activeSuggestionIdx = -1;
+    renderIpSuggestions();
+    await refreshIpSuggestions();
+    if (document.activeElement === targetIpInput) {
+      renderIpSuggestions();
+    }
+  });
+
+  targetIpInput.addEventListener("input", () => {
+    ipTypedSinceFocus = true;
+    activeSuggestionIdx = -1;
+    renderIpSuggestions();
+  });
+
+  targetIpInput.addEventListener("keydown", (e) => {
+    if (ipSuggestionsEl.hidden || !visibleSuggestions.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      activeSuggestionIdx = (activeSuggestionIdx + 1) % visibleSuggestions.length;
+      renderIpSuggestions();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      activeSuggestionIdx = activeSuggestionIdx <= 0 ? visibleSuggestions.length - 1 : activeSuggestionIdx - 1;
+      renderIpSuggestions();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeIpSuggestions();
+    } else if (e.key === "Enter" && activeSuggestionIdx >= 0) {
+      e.preventDefault();
+      selectIpSuggestion(visibleSuggestions[activeSuggestionIdx].ip);
+    }
+  });
+
   ipForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    closeIpSuggestions();
     await commitTargetIp();
     targetIpInput.blur();
   });
-  targetIpInput.addEventListener("blur", commitTargetIp);
 
-  sendModeSelect.addEventListener("change", async () => {
-    try {
-      const snap = await apiRequest("/api/send-mode", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: sendModeSelect.value }),
-      });
-      targetIpInput.value = snap.target_ip;
-      applySnapshot(snap, activePageId);
-    } catch (err) {
-      showToast(err.message, true);
-      if (appState && appState.send_mode) {
-        sendModeSelect.value = appState.send_mode;
-      }
-    }
+  targetIpInput.addEventListener("blur", () => {
+    closeIpSuggestions();
+    commitTargetIp();
   });
 
-  // Art-Net ArtPoll & Ping
-  btnClosePollModal.addEventListener("click", () => { pollModal.hidden = true; });
-  pollModal.addEventListener("click", (e) => {
-    if (e.target === pollModal) pollModal.hidden = true;
-  });
-
-  function renderPollResult(res) {
-    pollModalBody.innerHTML = "";
-
-    const summary = document.createElement("div");
-    summary.className = "poll-summary";
-
-    const targetRow = document.createElement("div");
-    targetRow.className = "poll-row";
-    const sentList = (res.sent_to && res.sent_to.length) ? res.sent_to.join(", ") : res.target_ip;
-    targetRow.innerHTML = `<span>ArtPoll 送信先 (${res.mode === "broadcast" ? "Broadcast" : "Unicast"})</span><code>${sentList}:6454</code>`;
-    summary.appendChild(targetRow);
-
-    if (res.ping && res.ping.attempted) {
-      const pingRow = document.createElement("div");
-      pingRow.className = "poll-row";
-      const label = document.createElement("span");
-      label.textContent = "ICMP Ping";
-      const val = document.createElement("span");
-      if (res.ping.reachable) {
-        val.className = "poll-ok";
-        val.textContent = res.ping.rtt_ms != null ? `OK (${res.ping.rtt_ms} ms)` : "OK";
-      } else {
-        val.className = "poll-fail";
-        val.textContent = "応答なし";
-      }
-      pingRow.append(label, val);
-      summary.appendChild(pingRow);
-    }
-
-    const artRow = document.createElement("div");
-    artRow.className = "poll-row";
-    const artLbl = document.createElement("span");
-    artLbl.textContent = "ArtPollReply";
-    const artVal = document.createElement("span");
-    if (res.nodes && res.nodes.length > 0) {
-      artVal.className = "poll-ok";
-      artVal.textContent = `${res.nodes.length} 台検出`;
-    } else {
-      artVal.className = "poll-warn";
-      artVal.textContent = "応答なし";
-    }
-    artRow.append(artLbl, artVal);
-    summary.appendChild(artRow);
-
-    pollModalBody.appendChild(summary);
-
-    if (res.nodes && res.nodes.length > 0) {
-      const list = document.createElement("div");
-      list.className = "poll-node-list";
-      for (const node of res.nodes) {
-        const item = document.createElement("div");
-        item.className = "poll-node";
-
-        const info = document.createElement("div");
-        info.className = "poll-node-info";
-
-        const title = document.createElement("div");
-        title.className = "poll-node-title";
-        title.textContent = node.short_name || node.long_name || node.ip;
-
-        const metaParts = [`${node.ip}:${node.port}`, `${node.rtt_ms} ms`];
-        if (node.output_universes && node.output_universes.length) {
-          metaParts.push(`Out U:${node.output_universes.join(",")}`);
-        }
-        if (node.long_name && node.long_name !== node.short_name) {
-          metaParts.push(node.long_name);
-        }
-
-        const meta = document.createElement("div");
-        meta.className = "poll-node-meta";
-        meta.textContent = metaParts.join(" · ");
-
-        info.append(title, meta);
-
-        const useBtn = document.createElement("button");
-        useBtn.type = "button";
-        useBtn.className = "ttk-btn";
-        useBtn.textContent = "Use";
-        useBtn.addEventListener("click", async () => {
-          try {
-            const snap = await apiRequest("/api/target-ip", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ target_ip: node.ip }),
-            });
-            targetIpInput.value = snap.target_ip;
-            applySnapshot(snap, activePageId);
-            pollModal.hidden = true;
-            showToast(`Target IP: ${node.ip}`);
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        });
-
-        item.append(info, useBtn);
-        list.appendChild(item);
-      }
-      pollModalBody.appendChild(list);
-    } else {
-      const note = document.createElement("p");
-      note.className = "modal-desc";
-      note.textContent = "ArtPollReply は返りませんでした（ArtDMX 受信のみ実装した簡易受信機は ArtPoll に応答しないことがあります）。";
-      pollModalBody.appendChild(note);
-    }
-
-    const actions = document.createElement("div");
-    actions.className = "modal-actions";
-
-    if (res.mode !== "broadcast") {
-      const scanBtn = document.createElement("button");
-      scanBtn.type = "button";
-      scanBtn.className = "ttk-btn";
-      scanBtn.textContent = "LAN 全体をスキャン";
-      scanBtn.addEventListener("click", () => runPoll(true));
-      actions.appendChild(scanBtn);
-    }
-
-    const retryBtn = document.createElement("button");
-    retryBtn.type = "button";
-    retryBtn.className = "ttk-btn";
-    retryBtn.textContent = "再チェック";
-    retryBtn.addEventListener("click", () => runPoll(res.mode === "broadcast"));
-    actions.appendChild(retryBtn);
-
-    pollModalBody.appendChild(actions);
-  }
-
-  async function runPoll(broadcastScan = false) {
+  // Inline Art-Net ArtPoll (no popup modal)
+  btnPoll.addEventListener("click", async () => {
     btnPoll.disabled = true;
     const origText = btnPoll.textContent;
     btnPoll.textContent = "Polling...";
-    pollModalBody.innerHTML = `<p class="modal-desc">${broadcastScan ? "LAN 全体に ArtPoll を送信中..." : "ArtPoll / Ping を実行中..."}</p>`;
-    pollModal.hidden = false;
+    clearPollResult();
     try {
-      const res = await apiRequest("/api/poll", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ broadcast_scan: broadcastScan }),
-      });
-      renderPollResult(res);
+      const res = await apiRequest("/api/poll", { method: "POST" });
+      if (Array.isArray(res.suggestions)) {
+        ipSuggestions = res.suggestions;
+      }
+      if (res.ok) {
+        pollResultEl.textContent = "OK";
+        pollResultEl.className = "poll-result ok";
+        if (res.target_artpoll_ok && res.nodes && res.nodes.length) {
+          pollResultEl.title = `ArtPollReply OK (${res.nodes.length} node(s))`;
+        } else if (res.ping && res.ping.reachable) {
+          pollResultEl.title = res.ping.rtt_ms != null
+            ? `Ping OK (${res.ping.rtt_ms} ms)`
+            : "Ping OK";
+        }
+      } else {
+        pollResultEl.textContent = "Failed";
+        pollResultEl.className = "poll-result fail";
+        pollResultEl.title = (res.nodes && res.nodes.length)
+          ? `Target no reply (${res.nodes.length} Art-Net node(s) added to IP suggestions)`
+          : "No reply";
+      }
     } catch (err) {
-      pollModalBody.innerHTML = `<p class="modal-desc poll-fail">ArtPoll failed: ${err.message}</p>`;
+      pollResultEl.textContent = "Failed";
+      pollResultEl.className = "poll-result fail";
+      pollResultEl.title = err.message;
     } finally {
       btnPoll.disabled = false;
       btnPoll.textContent = origText;
     }
-  }
-
-  btnPoll.addEventListener("click", () => runPoll(false));
+  });
 
   btnAddFader.addEventListener("click", async () => {
     const cur = currentPage();
@@ -1038,6 +1019,7 @@
     } catch {
       // Non-fatal
     }
+    refreshIpSuggestions();
     connectSSE();
   }
 
