@@ -60,48 +60,43 @@
       <span id="sync-status" class="sync-status" aria-live="polite"></span>
     </div>
 
-    <!-- Row 4: ttk.Notebook style tab strip + fader canvas -->
+    <!-- Row 4: ttk.Notebook style tab strip + fader canvas (optionally split with DMX Visualizer) -->
     <section class="notebook">
       <div id="page-tabs" class="notebook-tabs" role="tablist" aria-label="Fader Pages"></div>
-      <main id="fader-deck" class="notebook-pane" aria-label="DMX Faders">
-        <div id="fader-strip" class="fader-strip"></div>
-        <div id="empty-hint" class="empty-hint" hidden>
-          <span>Click "+ Add Fader"</span>
-        </div>
-      </main>
+      <div id="notebook-body" class="notebook-body">
+        <main id="fader-deck" class="notebook-pane" aria-label="DMX Faders">
+          <div id="fader-strip" class="fader-strip"></div>
+          <div id="empty-hint" class="empty-hint" hidden>
+            <span>Click "+ Add Fader"</span>
+          </div>
+        </main>
+
+        <aside id="visualizer-pane" class="visualizer-pane" aria-label="DMX Monitor (512ch)" hidden>
+          <div class="visualizer-toolbar">
+            <div class="inline-group">
+              <label for="viz-universe-input" class="ttk-label">U</label>
+              <input id="viz-universe-input" class="ttk-entry viz-uni-input" type="text" inputmode="numeric" value="0" aria-label="Visualizer Universe">
+              <div id="viz-universe-pills" class="viz-pills"></div>
+            </div>
+            <div id="viz-target-group" class="inline-group" hidden>
+              <select id="viz-target-select" class="ttk-select viz-target-select" aria-label="Visualizer Target IP"></select>
+            </div>
+            <div class="inline-group viz-right">
+              <span id="viz-active-count" class="viz-meta">0/512</span>
+              <button id="btn-viz-unit" type="button" class="ttk-btn viz-sm-btn" title="Toggle 0-255 / %">0-255</button>
+              <button id="btn-close-visualizer" type="button" class="ttk-btn viz-sm-btn" aria-label="Close Visualizer" title="Close">×</button>
+            </div>
+          </div>
+          <div class="visualizer-scroll">
+            <div id="dmx-grid" class="dmx-grid" aria-label="512 Channel DMX Grid"></div>
+          </div>
+        </aside>
+      </div>
     </section>
   </div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-
-  <!-- DMX Visualizer Modal (Daslight-style 32x16 = 512ch) -->
-  <div id="visualizer-modal" class="modal-backdrop" hidden>
-    <div class="modal-card modal-visualizer" role="dialog" aria-modal="true" aria-labelledby="visualizer-modal-title">
-      <div class="modal-header">
-        <h2 id="visualizer-modal-title">DMX Monitor (512ch)</h2>
-        <button id="btn-close-visualizer" type="button" class="btn-close" aria-label="Close">&times;</button>
-      </div>
-      <div class="visualizer-toolbar">
-        <div class="inline-group">
-          <label for="viz-universe-input" class="viz-label">Universe</label>
-          <input id="viz-universe-input" class="viz-input" type="text" inputmode="numeric" value="0" aria-label="Visualizer Universe">
-          <div id="viz-universe-pills" class="viz-pills"></div>
-        </div>
-        <div id="viz-target-group" class="inline-group" hidden>
-          <label for="viz-target-select" class="viz-label">Target IP</label>
-          <select id="viz-target-select" class="viz-select" aria-label="Visualizer Target IP"></select>
-        </div>
-        <div class="inline-group viz-right">
-          <span id="viz-active-count" class="viz-meta">Active: 0 / 512</span>
-          <button id="btn-viz-unit" type="button" class="viz-btn" title="表示単位切替 (0-255 / %)">0-255</button>
-        </div>
-      </div>
-      <div class="visualizer-scroll">
-        <div id="dmx-grid" class="dmx-grid" aria-label="512 Channel DMX Grid"></div>
-      </div>
-    </div>
-  </div>
 
   <!-- Advanced Settings Modal -->
   <div id="advanced-modal" class="modal-backdrop" hidden>
@@ -144,7 +139,7 @@
         <div class="adv-section adv-divider">
           <label class="adv-checkbox-row">
             <input id="adv-per-page-ip" type="checkbox">
-            <span>Per-page Target IP（ページごとに送信先 IP を設定）</span>
+            <span>Per-page Target IP</span>
           </label>
           <p class="adv-hint">Each page uses its own Target IP in Art-Net mode.</p>
           <div id="adv-page-ips" class="adv-page-ip-list" hidden></div>

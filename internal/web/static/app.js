@@ -47,7 +47,7 @@
   const emptyHint = document.getElementById("empty-hint");
   const toastEl = document.getElementById("toast");
 
-  const visualizerModal = document.getElementById("visualizer-modal");
+  const visualizerPane = document.getElementById("visualizer-pane");
   const btnCloseVisualizer = document.getElementById("btn-close-visualizer");
   const vizUniverseInput = document.getElementById("viz-universe-input");
   const vizUniversePills = document.getElementById("viz-universe-pills");
@@ -169,7 +169,7 @@
     updateStatusBar();
     renderPages();
     renderFaders();
-    if (!visualizerModal.hidden) {
+    if (!visualizerPane.hidden) {
       syncVisualizerTargetOptions();
       fetchVisualizerDMX();
     }
@@ -478,6 +478,12 @@
       fader.value = val;
       setFaderVisual(card, val);
       trackWrap.setAttribute("aria-valuenow", String(val));
+      if (!visualizerPane.hidden && fader.universe === vizUniverse && fader.channel >= 1 && fader.channel <= 512) {
+        if (!vizTargetIp || activeTargetIp() === vizTargetIp) {
+          updateVisualizerCell(fader.channel - 1, val);
+          updateVisualizerActiveCount();
+        }
+      }
       scheduleValueSend(pageId, fader.id, val, immediate);
     };
 
@@ -976,7 +982,7 @@
     for (let i = 0; i < 512; i++) {
       if (vizValues[i] > 0) active++;
     }
-    vizActiveCount.textContent = `Active: ${active} / 512`;
+    vizActiveCount.textContent = `${active}/512`;
   }
 
   function renderVisualizerPills(activeUniverses) {
@@ -1046,26 +1052,31 @@
     }
   }
 
+  function setVisualizerOpen(open) {
+    visualizerPane.hidden = !open;
+    btnVisualizer.classList.toggle("active", open);
+    btnVisualizer.setAttribute("aria-pressed", open ? "true" : "false");
+    if (open) {
+      const cur = currentPage();
+      if (cur && cur.faders.length) {
+        vizUniverse = cur.faders[0].universe;
+      }
+      vizUniverseInput.value = String(vizUniverse);
+      if (appState && appState.settings && appState.settings.per_page_ip) {
+        vizTargetIp = activeTargetIp();
+      } else {
+        vizTargetIp = "";
+      }
+      syncVisualizerTargetOptions();
+      fetchVisualizerDMX();
+    }
+  }
+
   btnVisualizer.addEventListener("click", () => {
-    const cur = currentPage();
-    if (cur && cur.faders.length) {
-      vizUniverse = cur.faders[0].universe;
-    }
-    vizUniverseInput.value = String(vizUniverse);
-    if (appState && appState.settings && appState.settings.per_page_ip) {
-      vizTargetIp = activeTargetIp();
-    } else {
-      vizTargetIp = "";
-    }
-    syncVisualizerTargetOptions();
-    visualizerModal.hidden = false;
-    fetchVisualizerDMX();
+    setVisualizerOpen(visualizerPane.hidden);
   });
 
-  btnCloseVisualizer.addEventListener("click", () => { visualizerModal.hidden = true; });
-  visualizerModal.addEventListener("click", (e) => {
-    if (e.target === visualizerModal) visualizerModal.hidden = true;
-  });
+  btnCloseVisualizer.addEventListener("click", () => setVisualizerOpen(false));
 
   vizUniverseInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -1265,7 +1276,6 @@
   // Escape closes any open modal
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (!visualizerModal.hidden) visualizerModal.hidden = true;
     if (!advancedModal.hidden) advancedModal.hidden = true;
     if (!mobileModal.hidden) mobileModal.hidden = true;
     if (!updateModal.hidden) updateModal.hidden = true;
@@ -1439,7 +1449,7 @@
           const evVal = ev.value ?? 0;
           const evUni = ev.universe ?? 0;
           if (ev.client_id === clientId && activeDrags.has(ev.fader_id)) {
-            if (!visualizerModal.hidden && evUni === vizUniverse && ev.channel >= 1 && ev.channel <= 512) {
+            if (!visualizerPane.hidden && evUni === vizUniverse && ev.channel >= 1 && ev.channel <= 512) {
               if (!vizTargetIp || ev.target_ip === vizTargetIp) {
                 updateVisualizerCell(ev.channel - 1, evVal);
                 updateVisualizerActiveCount();
@@ -1456,7 +1466,7 @@
             const card = faderStrip.querySelector(`.fader-card[data-fader-id="${CSS.escape(ev.fader_id)}"]`);
             if (card) setFaderVisual(card, evVal);
           }
-          if (!visualizerModal.hidden && evUni === vizUniverse && ev.channel >= 1 && ev.channel <= 512) {
+          if (!visualizerPane.hidden && evUni === vizUniverse && ev.channel >= 1 && ev.channel <= 512) {
             if (!vizTargetIp || ev.target_ip === vizTargetIp) {
               updateVisualizerCell(ev.channel - 1, evVal);
               updateVisualizerActiveCount();
