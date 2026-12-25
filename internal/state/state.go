@@ -600,10 +600,32 @@ func (m *Manager) SnapshotDMX(targetIP string, universe int) DMXMonitorSnapshot 
 	for i := 0; i < 512; i++ {
 		vals[i] = int(buf[i])
 	}
+
+	// Merge universes referenced by any fader with actively transmitting universes so
+	// Uni tabs update immediately as soon as a fader's Universe is changed.
+	uniSet := make(map[int]struct{})
+	for _, u := range m.sender.ActiveUniverses() {
+		uniSet[u] = struct{}{}
+	}
+	m.mu.Lock()
+	for _, p := range m.pages {
+		for _, f := range p.Faders {
+			uniSet[f.Universe] = struct{}{}
+		}
+	}
+	m.mu.Unlock()
+	uniSet[0] = struct{}{}
+
+	activeUnis := make([]int, 0, len(uniSet))
+	for u := range uniSet {
+		activeUnis = append(activeUnis, u)
+	}
+	sort.Ints(activeUnis)
+
 	return DMXMonitorSnapshot{
 		TargetIP:        targetIP,
 		Universe:        universe,
-		ActiveUniverses: m.sender.ActiveUniverses(),
+		ActiveUniverses: activeUnis,
 		Values:          vals,
 	}
 }

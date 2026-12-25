@@ -696,39 +696,51 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
-  padding: 4px 6px;
+  padding: 4px 6px 2px;
   background: var(--win-bg);
-  border-bottom: 1px solid var(--win-border-light);
 }
 
-.viz-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-wrap: wrap;
+.viz-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 4px 0;
+  background: var(--win-bg);
+  position: relative;
+  z-index: 2;
 }
 
-.viz-pill {
+.viz-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.viz-tab {
   appearance: none;
-  background: var(--win-btn-bg);
+  background: #e1e1e1;
   color: var(--win-text);
   border: 1px solid var(--win-border);
-  border-radius: 2px;
-  padding: 0 5px;
-  height: 22px;
+  border-bottom: none;
+  border-radius: 2px 2px 0 0;
+  padding: 2px 8px 3px;
   font-size: 11px;
-  font-family: Consolas, ui-monospace, Menlo, monospace;
+  font-family: inherit;
   cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
 }
 
-.viz-pill:hover {
-  background: var(--win-btn-hover);
-  border-color: var(--win-focus);
+.viz-tab:hover:not(.active) {
+  background: #ececec;
 }
 
-.viz-pill.active {
-  background: var(--win-btn-active);
-  border-color: #005499;
+.viz-tab.active {
+  background: #e6e6e6;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  margin-bottom: -1px;
+  border-bottom: 1px solid #e6e6e6;
   font-weight: 600;
 }
 
@@ -756,6 +768,7 @@ html, body {
   overflow: auto;
   padding: 4px;
   background: #e6e6e6;
+  border-top: 1px solid var(--win-border);
 }
 
 .dmx-grid {

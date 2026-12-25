@@ -371,4 +371,21 @@ func TestPerPageIPAndSettingsAndDMXSnapshot(t *testing.T) {
 	if !reloaded.Settings.PerPageIP || reloaded.Pages[0].TargetIP != "192.168.1.10" || reloaded.Pages[1].TargetIP != "192.168.1.20" {
 		t.Fatalf("per-page IPs not preserved on roundtrip: %+v", reloaded)
 	}
+
+	// Changing a fader's universe while value is 0 must immediately appear in ActiveUniverses
+	f3, _, _ := mgr.AddFader(reloaded.Pages[0].ID)
+	u2 := 2
+	if _, err := mgr.UpdateFader(reloaded.Pages[0].ID, f3.ID, FaderPatch{Universe: &u2}); err != nil {
+		t.Fatalf("UpdateFader universe=2 failed: %v", err)
+	}
+	dmxAfter := mgr.SnapshotDMX("", 0)
+	hasU2 := false
+	for _, u := range dmxAfter.ActiveUniverses {
+		if u == 2 {
+			hasU2 = true
+		}
+	}
+	if !hasU2 {
+		t.Fatalf("expected ActiveUniverses to include 2 immediately after fader universe change, got %v", dmxAfter.ActiveUniverses)
+	}
 }

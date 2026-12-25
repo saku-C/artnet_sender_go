@@ -52,7 +52,7 @@
   const visualizerPane = document.getElementById("visualizer-pane");
   const btnCloseVisualizer = document.getElementById("btn-close-visualizer");
   const vizUniverseSpinboxHost = document.getElementById("viz-universe-spinbox-host");
-  const vizUniversePills = document.getElementById("viz-universe-pills");
+  const vizUniverseTabs = document.getElementById("viz-universe-tabs");
   const vizActiveCount = document.getElementById("viz-active-count");
   const dmxGrid = document.getElementById("dmx-grid");
 
@@ -726,7 +726,7 @@
       const applied = activeTargetEndpoint();
       targetIpInput.value = formatEndpointInput(applied.ip, applied.port);
       if (applied.port !== DEFAULT_ARTNET_PORT) {
-        showToast(`Warning: Port ${applied.port} applied (default 6454 is recommended for Art-Net).`, "warn");
+        showToast("Warning: Default 6454 is recommended for Art-Net.", "warn");
       }
     } catch (err) {
       showToast(`Invalid IP: ${err.message}`, true);
@@ -1054,20 +1054,22 @@
     vizActiveCount.textContent = `${active}/512`;
   }
 
-  function renderVisualizerPills(activeUniverses) {
-    vizUniversePills.innerHTML = "";
+  function renderVisualizerTabs(activeUniverses) {
+    vizUniverseTabs.innerHTML = "";
     const list = (activeUniverses && activeUniverses.length) ? activeUniverses : [0];
     for (const u of list) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "viz-pill" + (u === vizUniverse ? " active" : "");
+      btn.className = "viz-tab" + (u === vizUniverse ? " active" : "");
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", u === vizUniverse ? "true" : "false");
       btn.textContent = `Uni${u}`;
       btn.addEventListener("click", () => {
         vizUniverse = u;
         vizUniverseSpin.input.value = String(u);
         fetchVisualizerDMX();
       });
-      vizUniversePills.appendChild(btn);
+      vizUniverseTabs.appendChild(btn);
     }
   }
 
@@ -1076,7 +1078,7 @@
     try {
       const params = new URLSearchParams({ universe: String(vizUniverse) });
       const data = await apiRequest(`/api/dmx?${params.toString()}`);
-      renderVisualizerPills(data.active_universes);
+      renderVisualizerTabs(data.active_universes);
       for (let i = 0; i < 512; i++) {
         updateVisualizerCell(i, data.values[i] || 0);
       }
@@ -1139,7 +1141,7 @@
       }
     }
     if (nonDefaultPorts.length > 0) {
-      advWarn.textContent = `Warning: Non-default port (${nonDefaultPorts.join(", ")}) specified. Default 6454 is recommended for Art-Net.`;
+      advWarn.textContent = "Default 6454 is recommended for Art-Net.";
       advWarn.hidden = false;
     } else {
       advWarn.hidden = true;
