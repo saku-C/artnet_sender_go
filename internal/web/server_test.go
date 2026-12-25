@@ -282,27 +282,43 @@ func TestVisualizerDMXAndAdvancedSettingsEndpoints(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// PUT /api/settings updates port and per-page IP
-	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/settings", strings.NewReader(`{"artnet_port":6455,"per_page_ip":true}`))
+	// PUT /api/target-ip accepts IP:Port
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/target-ip", strings.NewReader(`{"target_ip":"127.0.0.1:6455"}`))
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/settings failed: %v", err)
+		t.Fatalf("PUT /api/target-ip with port failed: %v", err)
 	}
 	var snap state.Snapshot
 	_ = json.NewDecoder(resp.Body).Decode(&snap)
 	resp.Body.Close()
-	if snap.Port != 6455 || !snap.Settings.PerPageIP {
-		t.Fatalf("unexpected settings after PUT: %+v", snap)
+	if snap.TargetIP != "127.0.0.1" || snap.Port != 6455 {
+		t.Fatalf("expected 127.0.0.1:6455, got: %+v", snap)
 	}
 
-	// PUT /api/pages/{id}/target-ip sets page IP
+	// PUT /api/settings enables per-page IP
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/settings", strings.NewReader(`{"per_page_ip":true}`))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/settings failed: %v", err)
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&snap)
+	resp.Body.Close()
+	if !snap.Settings.PerPageIP {
+		t.Fatalf("expected per_page_ip=true: %+v", snap)
+	}
+
+	// PUT /api/pages/{id}/target-ip sets page IP:Port
 	p1 := snap.Pages[0].ID
-	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/pages/"+p1+"/target-ip", strings.NewReader(`{"target_ip":"192.168.1.77"}`))
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/pages/"+p1+"/target-ip", strings.NewReader(`{"target_ip":"192.168.1.77:6456"}`))
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT page target-ip failed: %v", err)
 	}
+	_ = json.NewDecoder(resp.Body).Decode(&snap)
 	resp.Body.Close()
+	if snap.Pages[0].TargetIP != "192.168.1.77" || snap.Pages[0].TargetPort != 6456 {
+		t.Fatalf("expected page target 192.168.1.77:6456, got: %+v", snap.Pages[0])
+	}
 
 	// Add fader and set ch1=240, then verify GET /api/dmx returns 512 channels with ch1=240
 	resp, err = http.Post(ts.URL+"/api/pages/"+p1+"/faders", "application/json", nil)

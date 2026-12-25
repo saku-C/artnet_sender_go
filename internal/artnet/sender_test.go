@@ -199,12 +199,12 @@ func TestCustomPortMultiTargetAndEnttecOutput(t *testing.T) {
 	s.openSerialFn = func(_ string) (serialWriter, error) { return fs, nil }
 	defer s.Stop()
 
-	// Change UDP port to 6455 and set values on two different target IPs
+	// Change UDP port to 6455 and set values on two different target endpoints
 	if _, err := s.ConfigureOutput(OutputConfig{OutputMode: OutputArtNet, ArtNetPort: 6455}); err != nil {
 		t.Fatalf("ConfigureOutput custom port failed: %v", err)
 	}
-	s.SetValueForTarget("192.168.1.50", 0, 1, 111)
-	s.SetValueForTarget("192.168.1.51", 0, 2, 222)
+	s.SetValueForTarget("192.168.1.50", 6455, 0, 1, 111)
+	s.SetValueForTarget("192.168.1.51", 6455, 0, 2, 222)
 	time.Sleep(50 * time.Millisecond)
 
 	fc.mu.Lock()
@@ -242,5 +242,21 @@ func TestCustomPortMultiTargetAndEnttecOutput(t *testing.T) {
 	fs.mu.Unlock()
 	if frameCount == 0 || len(last) != 518 || last[5] != 111 || last[6] != 222 {
 		t.Fatalf("expected valid Enttec DMX frame with ch1=111 ch2=222, got count=%d", frameCount)
+	}
+}
+
+func TestParseTargetAddr(t *testing.T) {
+	ip, port, explicit, err := ParseTargetAddr(" 192.168.1.50 ")
+	if err != nil || ip != "192.168.1.50" || port != 6454 || explicit {
+		t.Fatalf("unexpected default parse: %q %d %v %v", ip, port, explicit, err)
+	}
+	ip, port, explicit, err = ParseTargetAddr("192.168.1.50:6455")
+	if err != nil || ip != "192.168.1.50" || port != 6455 || !explicit {
+		t.Fatalf("unexpected explicit port parse: %q %d %v %v", ip, port, explicit, err)
+	}
+	for _, bad := range []string{"192.168.1.50:0", "192.168.1.50:70000", "192.168.1.50:abc", "192.168.1.50:", "::1"} {
+		if _, _, _, err := ParseTargetAddr(bad); err == nil {
+			t.Errorf("expected error for invalid target %q", bad)
+		}
 	}
 }

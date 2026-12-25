@@ -294,13 +294,17 @@ func (s *Server) handleSetTargetIP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 	snap := s.manager.Snapshot()
 	targetIP := snap.TargetIP
+	targetPort := snap.Port
 	if r.Body != nil {
 		var body struct {
 			TargetIP string `json:"target_ip"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err == nil && strings.TrimSpace(body.TargetIP) != "" {
-			if validated, verr := artnet.ValidateIPv4(body.TargetIP); verr == nil {
-				targetIP = validated
+			if validIP, validPort, explicitPort, verr := artnet.ParseTargetAddr(body.TargetIP); verr == nil {
+				targetIP = validIP
+				if explicitPort {
+					targetPort = validPort
+				}
 			}
 		}
 	}
@@ -308,7 +312,7 @@ func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
-	res, err := artnet.Poll(ctx, targetIP, snap.Settings.ArtNetPort, 1200*time.Millisecond)
+	res, err := artnet.Poll(ctx, targetIP, targetPort, 1200*time.Millisecond)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

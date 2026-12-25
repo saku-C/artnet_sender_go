@@ -40,12 +40,18 @@ const (
 )
 
 // ChannelValue represents a single DMX channel assignment used when loading state.
-// If TargetIP is empty, the sender's global target IP is used.
+// If TargetIP is empty, the sender's global target IP/port is used.
 type ChannelValue struct {
-	TargetIP string
-	Universe int
-	Channel  int
-	Value    int
+	TargetIP   string
+	TargetPort int
+	Universe   int
+	Channel    int
+	Value      int
+}
+
+type targetEndpoint struct {
+	ip   string
+	port int
 }
 
 // OutputConfig describes the active output transport configuration.
@@ -89,6 +95,34 @@ func ValidatePort(port int) error {
 		return fmt.Errorf("Port must be between %d and %d.", MinPort, MaxPort)
 	}
 	return nil
+}
+
+// ParseTargetAddr parses either "IPv4" (defaulting to port 6454) or "IPv4:Port".
+func ParseTargetAddr(raw string) (ip string, port int, explicitPort bool, err error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "", 0, false, fmt.Errorf("Invalid IPv4 address: (empty)")
+	}
+	if strings.Count(cleaned, ":") == 1 {
+		host, portStr, _ := strings.Cut(cleaned, ":")
+		validIP, verr := ValidateIPv4(host)
+		if verr != nil {
+			return "", 0, false, verr
+		}
+		var p int
+		if _, serr := fmt.Sscanf(strings.TrimSpace(portStr), "%d", &p); serr != nil || fmt.Sprintf("%d", p) != strings.TrimSpace(portStr) {
+			return "", 0, false, fmt.Errorf("Invalid port: %s", portStr)
+		}
+		if verr := ValidatePort(p); verr != nil {
+			return "", 0, false, verr
+		}
+		return validIP, p, true, nil
+	}
+	validIP, verr := ValidateIPv4(cleaned)
+	if verr != nil {
+		return "", 0, false, verr
+	}
+	return validIP, Port, false, nil
 }
 
 // MakePacket builds a 530-byte ArtDMX (OpOutput 0x5000, ProtVer 14) packet.
@@ -145,8 +179,8 @@ type Sender struct {
 
 	// universes stores global-target DMX buffers (used when targetIP == "").
 	universes map[int][dmxSize]byte
-	// targetUniverses stores per-IP DMX buffers keyed by target IPv4 string (used when per-page IP is enabled).
-	targetUniverses map[string]map[int][dmxSize]byte
+	// targetUniverses stores per-endpoint DMX buffers keyed by (IPv4, port) (used when per-page IP is enabled).
+	targetUniverses map[targetEndpoint]map[int][dmxSize]byte
 
 	running  bool
 	stopCh   chan struct{}
@@ -175,7 +209,7 @@ func newSenderWithConn(conn packetConn, interval time.Duration) *Sender {
 		enttecUniverse:  0,
 		targetIP:        DefaultTargetIP,
 		universes:       make(map[int][dmxSize]byte),
-		targetUniverses: make(map[string]map[int][dmxSize]byte),
+		targetUniverses: make(map[targetEndpoint]map[int][dmxSize]byte),
 		running:         true,
 		stopCh:          make(chan struct{}),
 		doneCh:          make(chan struct{}),
@@ -185,17 +219,32 @@ func newSenderWithConn(conn packetConn, interval time.Duration) *Sender {
 	return s
 }
 
-// SetIP validates and updates the global Art-Net destination IPv4 address.
+// SetIP validates and updates the global Art-Net destination IPv4 address (and resets port to 6454).
 func (s *Sender) SetIP(ip string) (string, error) {
-	validated, err := ValidateIPv4(ip)
+	validIP, port, _, err := ParseTargetAddr(ip)
 	if err != nil {
 		return "", err
 	}
 	s.mu.Lock()
-	s.targetIP = validated
+	s.targetIP = validIP
+	s.artnetPort = port
 	s.lastError = ""
 	s.mu.Unlock()
-	return validated, nil
+	return validIP, nil
+}
+
+// SetTarget validates and updates the global Art-Net destination IPv4 address and optional port ("IP" or "IP:Port").
+func (s *Sender) SetTarget(raw string) (ip string, port int, err error) {
+	validIP, p, _, err := ParseTargetAddr(raw)
+	if err != nil {
+		return "", 0, err
+	}
+	s.mu.Lock()
+	s.targetIP = validIP
+	s.artnetPort = p
+	s.lastError = ""
+	s.mu.Unlock()
+	return validIP, p, nil
 }
 
 // OutputConfig returns the current output transport configuration.
@@ -218,6 +267,11 @@ func (s *Sender) ConfigureOutput(cfg OutputConfig) (OutputConfig, error) {
 	}
 	if mode != OutputArtNet && mode != OutputEnttecUSBPro {
 		return OutputConfig{}, fmt.Errorf("Invalid output mode: %q", mode)
+	}
+	if cfg.ArtNetPort == 0 {
+		s.mu.Lock()
+		cfg.ArtNetPort = s.artnetPort
+		s.mu.Unlock()
 	}
 	if err := ValidatePort(cfg.ArtNetPort); err != nil {
 		return OutputConfig{}, err
@@ -293,7 +347,7 @@ func (s *Sender) LoadState(targetIP string, entries []ChannelValue) (string, err
 	}
 
 	nextGlobal := make(map[int][dmxSize]byte)
-	nextPerTarget := make(map[string]map[int][dmxSize]byte)
+	nextPerTarget := make(map[targetEndpoint]map[int][dmxSize]byte)
 
 	for _, e := range entries {
 		if e.Universe < 0 || e.Universe > MaxUniverse {
@@ -308,10 +362,15 @@ func (s *Sender) LoadState(targetIP string, entries []ChannelValue) (string, err
 			if err != nil {
 				continue
 			}
-			uMap, ok := nextPerTarget[tIP]
+			tPort := e.TargetPort
+			if tPort <= 0 {
+				tPort = Port
+			}
+			ep := targetEndpoint{ip: tIP, port: tPort}
+			uMap, ok := nextPerTarget[ep]
 			if !ok {
 				uMap = make(map[int][dmxSize]byte)
-				nextPerTarget[tIP] = uMap
+				nextPerTarget[ep] = uMap
 			}
 			buf := uMap[e.Universe]
 			buf[e.Channel-1] = byte(clamped)
@@ -334,11 +393,12 @@ func (s *Sender) LoadState(targetIP string, entries []ChannelValue) (string, err
 
 // SetValue updates a single DMX channel value (clamped to 0..255) on the global target.
 func (s *Sender) SetValue(universe, channel, value int) {
-	s.SetValueForTarget("", universe, channel, value)
+	s.SetValueForTarget("", 0, universe, channel, value)
 }
 
-// SetValueForTarget updates a single DMX channel value for a specific target IP (or global target when targetIP == "").
-func (s *Sender) SetValueForTarget(targetIP string, universe, channel, value int) {
+// SetValueForTarget updates a single DMX channel value for a specific (targetIP, targetPort) endpoint
+// (or global target when targetIP == "").
+func (s *Sender) SetValueForTarget(targetIP string, targetPort int, universe, channel, value int) {
 	if universe < 0 || universe > MaxUniverse {
 		return
 	}
@@ -352,11 +412,15 @@ func (s *Sender) SetValueForTarget(targetIP string, universe, channel, value int
 		if err != nil {
 			return
 		}
+		if targetPort <= 0 {
+			targetPort = Port
+		}
+		ep := targetEndpoint{ip: validated, port: targetPort}
 		s.mu.Lock()
-		uMap, ok := s.targetUniverses[validated]
+		uMap, ok := s.targetUniverses[ep]
 		if !ok {
 			uMap = make(map[int][dmxSize]byte)
-			s.targetUniverses[validated] = uMap
+			s.targetUniverses[ep] = uMap
 		}
 		buf := uMap[universe]
 		buf[channel-1] = byte(clamped)
@@ -407,10 +471,23 @@ func (s *Sender) SnapshotDMX(targetIP string, universe int) [dmxSize]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if targetIP != "" {
-		if uMap, ok := s.targetUniverses[targetIP]; ok {
-			if buf, ok := uMap[universe]; ok {
-				return buf
+		var merged [dmxSize]byte
+		found := false
+		for ep, uMap := range s.targetUniverses {
+			if ep.ip != targetIP {
+				continue
 			}
+			if buf, ok := uMap[universe]; ok {
+				found = true
+				for i := 0; i < dmxSize; i++ {
+					if buf[i] > merged[i] {
+						merged[i] = buf[i]
+					}
+				}
+			}
+		}
+		if found {
+			return merged
 		}
 		if targetIP == s.targetIP {
 			if buf, ok := s.universes[universe]; ok {
@@ -561,6 +638,7 @@ func (s *Sender) sendOnce() {
 	// Art-Net UDP mode: gather global + per-target frames.
 	type frame struct {
 		ip       string
+		port     int
 		universe int
 		dmx      [dmxSize]byte
 	}
@@ -572,24 +650,29 @@ func (s *Sender) sendOnce() {
 		}
 		sort.Ints(keys)
 		for _, u := range keys {
-			frames = append(frames, frame{ip: targetIP, universe: u, dmx: s.universes[u]})
+			frames = append(frames, frame{ip: targetIP, port: port, universe: u, dmx: s.universes[u]})
 		}
 	}
 	if len(s.targetUniverses) > 0 {
-		ips := make([]string, 0, len(s.targetUniverses))
-		for ip := range s.targetUniverses {
-			ips = append(ips, ip)
+		eps := make([]targetEndpoint, 0, len(s.targetUniverses))
+		for ep := range s.targetUniverses {
+			eps = append(eps, ep)
 		}
-		sort.Strings(ips)
-		for _, ip := range ips {
-			uMap := s.targetUniverses[ip]
+		sort.Slice(eps, func(i, j int) bool {
+			if eps[i].ip != eps[j].ip {
+				return eps[i].ip < eps[j].ip
+			}
+			return eps[i].port < eps[j].port
+		})
+		for _, ep := range eps {
+			uMap := s.targetUniverses[ep]
 			keys := make([]int, 0, len(uMap))
 			for u := range uMap {
 				keys = append(keys, u)
 			}
 			sort.Ints(keys)
 			for _, u := range keys {
-				frames = append(frames, frame{ip: ip, universe: u, dmx: uMap[u]})
+				frames = append(frames, frame{ip: ep.ip, port: ep.port, universe: u, dmx: uMap[u]})
 			}
 		}
 	}
@@ -603,11 +686,11 @@ func (s *Sender) sendOnce() {
 	for _, fr := range frames {
 		addr := &net.UDPAddr{
 			IP:   net.ParseIP(fr.ip),
-			Port: port,
+			Port: fr.port,
 		}
 		pkt := MakePacket(fr.universe, fr.dmx[:])
 		if _, err := conn.WriteTo(pkt, addr); err != nil {
-			sendErr = fmt.Sprintf("Send failed (%s:%d): %v", fr.ip, port, err)
+			sendErr = fmt.Sprintf("Send failed (%s:%d): %v", fr.ip, fr.port, err)
 			break
 		}
 	}

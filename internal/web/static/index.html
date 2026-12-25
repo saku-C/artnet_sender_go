@@ -16,7 +16,7 @@
       <form id="ip-form" class="inline-group" autocomplete="off">
         <label for="target-ip" class="ttk-label">Target IP</label>
         <div class="ip-combo">
-          <input id="target-ip" class="ttk-entry ip-entry" type="text" inputmode="decimal" value="127.0.0.1" spellcheck="false" autocomplete="off" aria-label="Target IP" aria-autocomplete="list" aria-expanded="false" title="Enter またはフォーカスアウトで適用">
+          <input id="target-ip" class="ttk-entry ip-entry" type="text" inputmode="text" value="127.0.0.1" spellcheck="false" autocomplete="off" aria-label="Target IP" aria-autocomplete="list" aria-expanded="false" title="IPv4 または IPv4:Port（Enter / フォーカスアウトで適用）">
           <div id="ip-suggestions" class="ip-suggest-list" role="listbox" hidden></div>
         </div>
         <button id="btn-poll" type="button" class="ttk-btn" title="Art-Net ArtPoll による生存確認＆ノード探索">ArtPoll</button>
@@ -34,9 +34,9 @@
       </div>
 
       <div class="inline-group right-group">
-        <button id="btn-visualizer" type="button" class="ttk-btn" title="DMX Monitor (32×16 / 512ch)">Visualizer</button>
+        <button id="btn-visualizer" type="button" class="ttk-btn" title="DMX Monitor (32×16 / 512ch)">DMX Monitor</button>
         <button id="btn-mobile" type="button" class="ttk-btn" title="スマホ/タブレット接続用 QR コード">QR</button>
-        <button id="btn-advanced" type="button" class="ttk-btn" title="高度な設定 (Enttec / Port / Per-Page IP)">Advanced</button>
+        <button id="btn-advanced" type="button" class="ttk-btn" title="高度な設定 (Enttec / Per-Page IP)">Advanced</button>
         <button id="btn-update" type="button" class="ttk-btn">Update</button>
       </div>
     </header>
@@ -71,20 +71,21 @@
           </div>
         </main>
 
+        <div id="pane-splitter" class="pane-splitter" role="separator" aria-orientation="vertical" aria-label="Resize DMX Monitor" hidden></div>
+
         <aside id="visualizer-pane" class="visualizer-pane" aria-label="DMX Monitor (512ch)" hidden>
           <div class="visualizer-toolbar">
             <div class="inline-group">
-              <label for="viz-universe-input" class="ttk-label">U</label>
-              <input id="viz-universe-input" class="ttk-entry viz-uni-input" type="text" inputmode="numeric" value="0" aria-label="Visualizer Universe">
+              <span class="ttk-label">Universe</span>
+              <div id="viz-universe-spinbox-host"></div>
               <div id="viz-universe-pills" class="viz-pills"></div>
             </div>
             <div id="viz-target-group" class="inline-group" hidden>
-              <select id="viz-target-select" class="ttk-select viz-target-select" aria-label="Visualizer Target IP"></select>
+              <select id="viz-target-select" class="ttk-select viz-target-select" aria-label="DMX Monitor Target IP"></select>
             </div>
             <div class="inline-group viz-right">
               <span id="viz-active-count" class="viz-meta">0/512</span>
-              <button id="btn-viz-unit" type="button" class="ttk-btn viz-sm-btn" title="Toggle 0-255 / %">0-255</button>
-              <button id="btn-close-visualizer" type="button" class="ttk-btn viz-sm-btn" aria-label="Close Visualizer" title="Close">×</button>
+              <button id="btn-close-visualizer" type="button" class="ttk-btn viz-sm-btn" aria-label="Close DMX Monitor" title="Close">×</button>
             </div>
           </div>
           <div class="visualizer-scroll">
@@ -114,15 +115,6 @@
           </select>
         </div>
 
-        <div id="adv-artnet-group" class="adv-section">
-          <label class="adv-label" for="adv-artnet-port">Art-Net UDP Port</label>
-          <div class="inline-group">
-            <input id="adv-artnet-port" class="ttk-entry adv-port-input" type="text" inputmode="numeric" value="6454">
-            <button id="btn-reset-port" type="button" class="ttk-btn">Default (6454)</button>
-          </div>
-          <p class="adv-hint">Keep default 6454 unless required (standard Art-Net port).</p>
-        </div>
-
         <div id="adv-enttec-group" class="adv-section" hidden>
           <label class="adv-label" for="adv-serial-select">Serial Port (COM / TTY)</label>
           <div class="inline-group">
@@ -142,7 +134,7 @@
             <span>Per-page Target IP</span>
           </label>
           <p class="adv-hint">Each page uses its own Target IP in Art-Net mode.</p>
-          <div id="adv-page-ips" class="adv-page-ip-list" hidden></div>
+          <div id="adv-page-ips" class="adv-page-ip-list"></div>
         </div>
 
         <div id="adv-error" class="adv-error" hidden></div>

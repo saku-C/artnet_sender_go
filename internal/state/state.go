@@ -379,10 +379,11 @@ type Fader struct {
 
 // Page represents a live tab of faders.
 type Page struct {
-	ID       string  `json:"id"`
-	Name     string  `json:"name"`
-	TargetIP string  `json:"target_ip"`
-	Faders   []Fader `json:"faders"`
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	TargetIP   string  `json:"target_ip"`
+	TargetPort int     `json:"target_port"`
+	Faders     []Fader `json:"faders"`
 }
 
 // Snapshot is the full UI state served over HTTP and SSE.
@@ -450,10 +451,11 @@ func NewManager(sender *artnet.Sender) *Manager {
 	}
 	m.pages = []*Page{
 		{
-			ID:       m.allocPageID(),
-			Name:     DefaultPageName,
-			TargetIP: targetIP,
-			Faders:   []Fader{},
+			ID:         m.allocPageID(),
+			Name:       DefaultPageName,
+			TargetIP:   targetIP,
+			TargetPort: artnet.Port,
+			Faders:     []Fader{},
 		},
 	}
 	return m
@@ -521,11 +523,16 @@ func (m *Manager) snapshotLocked() Snapshot {
 		if pageIP == "" {
 			pageIP = targetIP
 		}
+		pagePort := p.TargetPort
+		if pagePort <= 0 {
+			pagePort = outCfg.ArtNetPort
+		}
 		pages[i] = Page{
-			ID:       p.ID,
-			Name:     p.Name,
-			TargetIP: pageIP,
-			Faders:   faders,
+			ID:         p.ID,
+			Name:       p.Name,
+			TargetIP:   pageIP,
+			TargetPort: pagePort,
+			Faders:     faders,
 		}
 	}
 	return Snapshot{
@@ -545,21 +552,28 @@ func (m *Manager) snapshotLocked() Snapshot {
 
 func (m *Manager) rebuildSenderFromPagesLocked() {
 	globalIP, _ := m.sender.Status()
+	outCfg := m.sender.OutputConfig()
 	var entries []artnet.ChannelValue
 	for _, p := range m.pages {
 		tIP := ""
+		tPort := 0
 		if m.perPageIP {
 			tIP = p.TargetIP
 			if tIP == "" {
 				tIP = globalIP
 			}
+			tPort = p.TargetPort
+			if tPort <= 0 {
+				tPort = outCfg.ArtNetPort
+			}
 		}
 		for _, f := range p.Faders {
 			entries = append(entries, artnet.ChannelValue{
-				TargetIP: tIP,
-				Universe: f.Universe,
-				Channel:  f.Channel,
-				Value:    f.Value,
+				TargetIP:   tIP,
+				TargetPort: tPort,
+				Universe:   f.Universe,
+				Channel:    f.Channel,
+				Value:      f.Value,
 			})
 		}
 	}
@@ -594,16 +608,17 @@ func (m *Manager) SnapshotDMX(targetIP string, universe int) DMXMonitorSnapshot 
 	}
 }
 
-// SetTargetIP validates and updates the global Art-Net destination IP.
-func (m *Manager) SetTargetIP(ip string) (Snapshot, error) {
-	applied, err := m.sender.SetIP(ip)
+// SetTargetIP validates and updates the global Art-Net destination ("IP" or "IP:Port").
+func (m *Manager) SetTargetIP(raw string) (Snapshot, error) {
+	appliedIP, appliedPort, err := m.sender.SetTarget(raw)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	m.mu.Lock()
 	if !m.perPageIP {
 		for _, p := range m.pages {
-			p.TargetIP = applied
+			p.TargetIP = appliedIP
+			p.TargetPort = appliedPort
 		}
 	}
 	snap := m.snapshotLocked()
@@ -612,9 +627,9 @@ func (m *Manager) SetTargetIP(ip string) (Snapshot, error) {
 	return snap, nil
 }
 
-// SetPageTargetIP updates a specific page's target IPv4 address.
-func (m *Manager) SetPageTargetIP(pageID, ip string) (Snapshot, error) {
-	validated, err := artnet.ValidateIPv4(ip)
+// SetPageTargetIP updates a specific page's target destination ("IP" or "IP:Port").
+func (m *Manager) SetPageTargetIP(pageID, raw string) (Snapshot, error) {
+	validatedIP, validatedPort, _, err := artnet.ParseTargetAddr(raw)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -625,13 +640,15 @@ func (m *Manager) SetPageTargetIP(pageID, ip string) (Snapshot, error) {
 		m.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("page not found: %s", pageID)
 	}
-	page.TargetIP = validated
+	page.TargetIP = validatedIP
+	page.TargetPort = validatedPort
 	if m.perPageIP {
 		m.rebuildSenderFromPagesLocked()
 	} else {
-		_, _ = m.sender.SetIP(validated)
+		_, _, _ = m.sender.SetTarget(raw)
 		for _, p := range m.pages {
-			p.TargetIP = validated
+			p.TargetIP = validatedIP
+			p.TargetPort = validatedPort
 		}
 	}
 	snap := m.snapshotLocked()
@@ -687,17 +704,22 @@ func (m *Manager) AddPage() (Page, Snapshot) {
 	m.mu.Lock()
 	name := m.nextPageNameLocked()
 	defaultIP, _ := m.sender.Status()
+	defaultPort := m.sender.OutputConfig().ArtNetPort
 	if m.perPageIP && len(m.pages) > 0 && m.pages[len(m.pages)-1].TargetIP != "" {
 		defaultIP = m.pages[len(m.pages)-1].TargetIP
+		if m.pages[len(m.pages)-1].TargetPort > 0 {
+			defaultPort = m.pages[len(m.pages)-1].TargetPort
+		}
 	}
 	p := &Page{
-		ID:       m.allocPageID(),
-		Name:     name,
-		TargetIP: defaultIP,
-		Faders:   []Fader{},
+		ID:         m.allocPageID(),
+		Name:       name,
+		TargetIP:   defaultIP,
+		TargetPort: defaultPort,
+		Faders:     []Fader{},
 	}
 	m.pages = append(m.pages, p)
-	created := Page{ID: p.ID, Name: p.Name, TargetIP: p.TargetIP, Faders: []Fader{}}
+	created := Page{ID: p.ID, Name: p.Name, TargetIP: p.TargetIP, TargetPort: p.TargetPort, Faders: []Fader{}}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 
@@ -864,21 +886,23 @@ func (m *Manager) UpdateFader(pageID, faderID string, patch FaderPatch) (Fader, 
 	}
 
 	destIP := ""
+	destPort := 0
 	if m.perPageIP {
 		destIP = page.TargetIP
+		destPort = page.TargetPort
 	}
 
 	addressChanged := newU != f.Universe || newCh != f.Channel
 	if addressChanged {
 		if f.lastSentValue > 0 {
-			m.sender.SetValueForTarget(destIP, f.Universe, f.Channel, 0)
+			m.sender.SetValueForTarget(destIP, destPort, f.Universe, f.Channel, 0)
 		}
 		f.Universe = newU
 		f.Channel = newCh
 		f.lastSentValue = 0
 		structural = true
 		if patch.Value == nil && f.Value > 0 {
-			m.sender.SetValueForTarget(destIP, f.Universe, f.Channel, f.Value)
+			m.sender.SetValueForTarget(destIP, destPort, f.Universe, f.Channel, f.Value)
 			f.lastSentValue = f.Value
 		}
 	}
@@ -894,7 +918,7 @@ func (m *Manager) UpdateFader(pageID, faderID string, patch FaderPatch) (Fader, 
 		}
 		if clamped != f.Value || addressChanged {
 			f.Value = clamped
-			m.sender.SetValueForTarget(destIP, f.Universe, f.Channel, clamped)
+			m.sender.SetValueForTarget(destIP, destPort, f.Universe, f.Channel, clamped)
 			f.lastSentValue = clamped
 			valueChanged = true
 		}
@@ -1015,10 +1039,11 @@ func (m *Manager) ImportJSON(raw []byte) (Snapshot, error) {
 			pageIP = parsed.TargetIP
 		}
 		newPages = append(newPages, &Page{
-			ID:       m.allocPageID(),
-			Name:     p.Name,
-			TargetIP: pageIP,
-			Faders:   faders,
+			ID:         m.allocPageID(),
+			Name:       p.Name,
+			TargetIP:   pageIP,
+			TargetPort: artnet.Port,
+			Faders:     faders,
 		})
 	}
 	m.pages = newPages

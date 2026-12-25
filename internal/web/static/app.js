@@ -43,18 +43,19 @@
   const statusText = document.getElementById("status-text");
   const syncStatus = document.getElementById("sync-status");
   const faderDeck = document.getElementById("fader-deck");
+  const notebookBody = document.getElementById("notebook-body");
+  const paneSplitter = document.getElementById("pane-splitter");
   const faderStrip = document.getElementById("fader-strip");
   const emptyHint = document.getElementById("empty-hint");
   const toastEl = document.getElementById("toast");
 
   const visualizerPane = document.getElementById("visualizer-pane");
   const btnCloseVisualizer = document.getElementById("btn-close-visualizer");
-  const vizUniverseInput = document.getElementById("viz-universe-input");
+  const vizUniverseSpinboxHost = document.getElementById("viz-universe-spinbox-host");
   const vizUniversePills = document.getElementById("viz-universe-pills");
   const vizTargetGroup = document.getElementById("viz-target-group");
   const vizTargetSelect = document.getElementById("viz-target-select");
   const vizActiveCount = document.getElementById("viz-active-count");
-  const btnVizUnit = document.getElementById("btn-viz-unit");
   const dmxGrid = document.getElementById("dmx-grid");
 
   const advancedModal = document.getElementById("advanced-modal");
@@ -62,9 +63,6 @@
   const btnCancelAdvanced = document.getElementById("btn-cancel-advanced");
   const advancedForm = document.getElementById("advanced-form");
   const advOutputMode = document.getElementById("adv-output-mode");
-  const advArtnetGroup = document.getElementById("adv-artnet-group");
-  const advArtnetPort = document.getElementById("adv-artnet-port");
-  const btnResetPort = document.getElementById("btn-reset-port");
   const advEnttecGroup = document.getElementById("adv-enttec-group");
   const advSerialSelect = document.getElementById("adv-serial-select");
   const btnRefreshSerial = document.getElementById("btn-refresh-serial");
@@ -83,14 +81,19 @@
   const btnCloseUpdateModal = document.getElementById("btn-close-update-modal");
   const updateModalBody = document.getElementById("update-modal-body");
 
-  function showToast(msg, isError = false) {
+  const DEFAULT_ARTNET_PORT = 6454;
+
+  function showToast(msg, variant = false) {
     toastEl.textContent = msg;
+    const isError = variant === true || variant === "error";
+    const isWarn = variant === "warn";
     toastEl.classList.toggle("error", isError);
+    toastEl.classList.toggle("warn", isWarn);
     toastEl.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.hidden = true;
-    }, isError ? 4200 : 2200);
+    }, (isError || isWarn) ? 4500 : 2200);
   }
 
   async function apiRequest(url, options = {}) {
@@ -116,13 +119,31 @@
     return appState.pages[0];
   }
 
-  function activeTargetIp() {
-    if (!appState) return "127.0.0.1";
+  function activeTargetEndpoint() {
+    if (!appState) return { ip: "127.0.0.1", port: DEFAULT_ARTNET_PORT };
     if (appState.settings && appState.settings.per_page_ip) {
       const cur = currentPage();
-      if (cur && cur.target_ip) return cur.target_ip;
+      if (cur && cur.target_ip) {
+        return { ip: cur.target_ip, port: cur.target_port || appState.port || DEFAULT_ARTNET_PORT };
+      }
     }
-    return appState.target_ip;
+    return { ip: appState.target_ip, port: appState.port || DEFAULT_ARTNET_PORT };
+  }
+
+  function activeTargetIp() {
+    return activeTargetEndpoint().ip;
+  }
+
+  function formatEndpointInput(ip, port) {
+    if (port && port !== DEFAULT_ARTNET_PORT) {
+      return `${ip}:${port}`;
+    }
+    return ip;
+  }
+
+  function activeTargetDisplayValue() {
+    const ep = activeTargetEndpoint();
+    return formatEndpointInput(ep.ip, ep.port);
   }
 
   function updateStatusBar() {
@@ -138,13 +159,14 @@
       statusText.textContent = `Output: Enttec DMX USB Pro (${cfg.serial_port || "unset"}, U:${cfg.enttec_universe})`;
       return;
     }
+    const ep = activeTargetEndpoint();
     if (cfg && cfg.per_page_ip) {
       const cur = currentPage();
       const pName = cur ? cur.name : "Page";
-      statusText.textContent = `Target (${pName}): ${activeTargetIp()}:${appState.port}`;
+      statusText.textContent = `Target (${pName}): ${ep.ip}:${ep.port}`;
       return;
     }
-    statusText.textContent = `Target: ${appState.target_ip}:${appState.port}`;
+    statusText.textContent = `Target: ${ep.ip}:${ep.port}`;
   }
 
   function applySnapshot(snap, preferredPageId = null) {
@@ -164,7 +186,7 @@
     }
 
     if (document.activeElement !== targetIpInput) {
-      targetIpInput.value = activeTargetIp();
+      targetIpInput.value = activeTargetDisplayValue();
     }
     updateStatusBar();
     renderPages();
@@ -189,7 +211,7 @@
         if (activePageId === page.id) return;
         activePageId = page.id;
         if (document.activeElement !== targetIpInput) {
-          targetIpInput.value = activeTargetIp();
+          targetIpInput.value = activeTargetDisplayValue();
         }
         clearPollResult();
         updateStatusBar();
@@ -686,7 +708,7 @@
   async function commitTargetIp() {
     if (committingIp) return;
     const raw = targetIpInput.value.trim();
-    const expectedCurrent = activeTargetIp();
+    const expectedCurrent = activeTargetDisplayValue();
     if (appState && raw === expectedCurrent) {
       targetIpInput.value = expectedCurrent;
       return;
@@ -705,10 +727,14 @@
       });
       clearPollResult();
       applySnapshot(snap, activePageId);
-      targetIpInput.value = activeTargetIp();
+      const applied = activeTargetEndpoint();
+      targetIpInput.value = formatEndpointInput(applied.ip, applied.port);
+      if (applied.port !== DEFAULT_ARTNET_PORT) {
+        showToast(`Warning: Port ${applied.port} applied (default 6454 is recommended for Art-Net).`, "warn");
+      }
     } catch (err) {
       showToast(`Invalid IP: ${err.message}`, true);
-      if (appState) targetIpInput.value = activeTargetIp();
+      if (appState) targetIpInput.value = activeTargetDisplayValue();
     } finally {
       committingIp = false;
     }
@@ -768,10 +794,11 @@
     btnPoll.textContent = "Polling...";
     clearPollResult();
     try {
+      const ep = activeTargetEndpoint();
       const res = await apiRequest("/api/poll", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_ip: activeTargetIp() }),
+        body: JSON.stringify({ target_ip: `${ep.ip}:${ep.port}` }),
       });
       if (Array.isArray(res.suggestions)) {
         ipSuggestions = res.suggestions;
@@ -903,13 +930,62 @@
   });
 
   // =========================
-  // DMX Visualizer (32x16 = 512ch, Daslight-style)
+  // DMX Monitor (32x16 = 512ch, resizable right pane / mobile landscape fullscreen)
   // =========================
   let vizUniverse = 0;
   let vizTargetIp = "";
-  let vizUnitPercent = false;
+  let vizWidthPct = 50;
   let vizCells = null; // 512 cached cell refs
   let vizValues = new Uint8Array(512);
+
+  // Build fader-style Universe spinbox (▲▼ buttons)
+  const vizUniverseSpin = createSpinbox(0, 0, MAX_UNIVERSE, "uni-input", "DMX Monitor Universe", (val, inp) => {
+    if (val === null || val < 0 || val > MAX_UNIVERSE) {
+      inp.value = String(vizUniverse);
+      return;
+    }
+    vizUniverse = val;
+    inp.value = String(val);
+    fetchVisualizerDMX();
+  });
+  vizUniverseSpinboxHost.appendChild(vizUniverseSpin.box);
+
+  // Draggable vertical splitter to resize DMX Monitor width
+  let splitDragPointerId = null;
+  paneSplitter.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    splitDragPointerId = e.pointerId;
+    paneSplitter.classList.add("dragging");
+    try {
+      paneSplitter.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+  });
+
+  paneSplitter.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== splitDragPointerId) return;
+    const rect = notebookBody.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const rightWidth = rect.right - e.clientX;
+    const pct = Math.max(20, Math.min(85, (rightWidth / rect.width) * 100));
+    vizWidthPct = pct;
+    visualizerPane.style.flexBasis = `${pct.toFixed(1)}%`;
+  });
+
+  const endSplitDrag = (e) => {
+    if (e.pointerId !== splitDragPointerId) return;
+    splitDragPointerId = null;
+    paneSplitter.classList.remove("dragging");
+    try {
+      paneSplitter.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+  };
+  paneSplitter.addEventListener("pointerup", endSplitDrag);
+  paneSplitter.addEventListener("pointercancel", endSplitDrag);
 
   function ensureVisualizerGrid() {
     if (vizCells) return;
@@ -966,15 +1042,15 @@
     const ref = vizCells[channelIndex];
     const pct = (clamped / MAX_DMX) * 100;
     ref.bar.style.height = `${pct.toFixed(1)}%`;
-    ref.valLbl.textContent = vizUnitPercent ? `${Math.round(pct)}%` : String(clamped);
+    ref.valLbl.textContent = String(clamped);
     ref.cell.classList.toggle("active", clamped > 0);
     ref.cell.classList.toggle("full", clamped === MAX_DMX);
 
     const ch = channelIndex + 1;
     const fname = findFaderNameForChannel(vizUniverse, ch);
     ref.cell.title = fname
-      ? `U:${vizUniverse} CH:${ch} = ${clamped} (${Math.round(pct)}%) — ${fname}`
-      : `U:${vizUniverse} CH:${ch} = ${clamped} (${Math.round(pct)}%)`;
+      ? `U:${vizUniverse} CH:${ch} = ${clamped} — ${fname}`
+      : `U:${vizUniverse} CH:${ch} = ${clamped}`;
   }
 
   function updateVisualizerActiveCount() {
@@ -995,7 +1071,7 @@
       btn.textContent = `U${u}`;
       btn.addEventListener("click", () => {
         vizUniverse = u;
-        vizUniverseInput.value = String(u);
+        vizUniverseSpin.input.value = String(u);
         fetchVisualizerDMX();
       });
       vizUniversePills.appendChild(btn);
@@ -1054,14 +1130,16 @@
 
   function setVisualizerOpen(open) {
     visualizerPane.hidden = !open;
+    paneSplitter.hidden = !open;
     btnVisualizer.classList.toggle("active", open);
     btnVisualizer.setAttribute("aria-pressed", open ? "true" : "false");
     if (open) {
+      visualizerPane.style.flexBasis = `${vizWidthPct.toFixed(1)}%`;
       const cur = currentPage();
       if (cur && cur.faders.length) {
         vizUniverse = cur.faders[0].universe;
       }
-      vizUniverseInput.value = String(vizUniverse);
+      vizUniverseSpin.input.value = String(vizUniverse);
       if (appState && appState.settings && appState.settings.per_page_ip) {
         vizTargetIp = activeTargetIp();
       } else {
@@ -1069,6 +1147,16 @@
       }
       syncVisualizerTargetOptions();
       fetchVisualizerDMX();
+      // Best-effort landscape lock on mobile browsers that support it (CSS rotation handles the rest)
+      if (window.matchMedia("(max-width: 900px)").matches && screen.orientation && screen.orientation.lock) {
+        screen.orientation.lock("landscape").catch(() => {});
+      }
+    } else if (screen.orientation && screen.orientation.unlock) {
+      try {
+        screen.orientation.unlock();
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -1078,34 +1166,9 @@
 
   btnCloseVisualizer.addEventListener("click", () => setVisualizerOpen(false));
 
-  vizUniverseInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      vizUniverseInput.blur();
-    }
-  });
-  vizUniverseInput.addEventListener("blur", () => {
-    const parsed = Number.parseInt(vizUniverseInput.value.trim(), 10);
-    if (Number.isNaN(parsed) || parsed < 0 || parsed > MAX_UNIVERSE) {
-      vizUniverseInput.value = String(vizUniverse);
-      return;
-    }
-    vizUniverse = parsed;
-    vizUniverseInput.value = String(parsed);
-    fetchVisualizerDMX();
-  });
-
   vizTargetSelect.addEventListener("change", () => {
     vizTargetIp = vizTargetSelect.value;
     fetchVisualizerDMX();
-  });
-
-  btnVizUnit.addEventListener("click", () => {
-    vizUnitPercent = !vizUnitPercent;
-    btnVizUnit.textContent = vizUnitPercent ? "%" : "0-255";
-    for (let i = 0; i < 512; i++) {
-      updateVisualizerCell(i, vizValues[i]);
-    }
   });
 
   // =========================
@@ -1113,9 +1176,13 @@
   // =========================
   function syncAdvancedSections() {
     const isEnttec = advOutputMode.value === "enttec_usb_pro";
-    advArtnetGroup.hidden = isEnttec;
     advEnttecGroup.hidden = !isEnttec;
-    advPageIps.hidden = !advPerPageIp.checked;
+    const perPageEnabled = advPerPageIp.checked;
+    advPageIps.classList.toggle("is-disabled", !perPageEnabled);
+    const inputs = advPageIps.querySelectorAll(".adv-page-ip-input");
+    for (const inp of inputs) {
+      inp.disabled = !perPageEnabled;
+    }
   }
 
   async function refreshSerialPorts(preferredPort = "") {
@@ -1164,10 +1231,10 @@
 
       const inp = document.createElement("input");
       inp.type = "text";
-      inp.inputMode = "decimal";
+      inp.inputMode = "text";
       inp.className = "ttk-entry adv-page-ip-input";
       inp.dataset.pageId = p.id;
-      inp.value = p.target_ip || appState.target_ip;
+      inp.value = formatEndpointInput(p.target_ip || appState.target_ip, p.target_port || appState.port || DEFAULT_ARTNET_PORT);
 
       row.append(nameSpan, inp);
       advPageIps.appendChild(row);
@@ -1178,7 +1245,6 @@
     if (!appState) return;
     const cfg = appState.settings || {
       output_mode: "artnet",
-      artnet_port: 6454,
       serial_port: "",
       enttec_universe: 0,
       per_page_ip: false,
@@ -1186,7 +1252,6 @@
     advError.hidden = true;
     advError.textContent = "";
     advOutputMode.value = cfg.output_mode || "artnet";
-    advArtnetPort.value = String(cfg.artnet_port || 6454);
     advSerialCustom.value = cfg.serial_port || "";
     advEnttecUniverse.value = String(cfg.enttec_universe || 0);
     advPerPageIp.checked = Boolean(cfg.per_page_ip);
@@ -1205,7 +1270,6 @@
 
   advOutputMode.addEventListener("change", syncAdvancedSections);
   advPerPageIp.addEventListener("change", syncAdvancedSections);
-  btnResetPort.addEventListener("click", () => { advArtnetPort.value = "6454"; });
   btnRefreshSerial.addEventListener("click", () => refreshSerialPorts(advSerialCustom.value.trim()));
   advSerialSelect.addEventListener("change", () => {
     if (advSerialSelect.value) {
@@ -1218,13 +1282,6 @@
     advError.hidden = true;
     advError.textContent = "";
 
-    const portNum = Number.parseInt(advArtnetPort.value.trim(), 10);
-    if (Number.isNaN(portNum) || portNum < 1 || portNum > 65535) {
-      advError.textContent = "Port must be an integer between 1 and 65535.";
-      advError.hidden = false;
-      return;
-    }
-
     const enttecUni = Number.parseInt(advEnttecUniverse.value.trim(), 10);
     if (Number.isNaN(enttecUni) || enttecUni < 0 || enttecUni > MAX_UNIVERSE) {
       advError.textContent = `Output Universe must be between 0 and ${MAX_UNIVERSE}.`;
@@ -1235,7 +1292,6 @@
     const serialPort = advSerialCustom.value.trim() || advSerialSelect.value.trim();
     const payload = {
       output_mode: advOutputMode.value,
-      artnet_port: portNum,
       serial_port: serialPort,
       enttec_universe: enttecUni,
       per_page_ip: advPerPageIp.checked,
@@ -1248,25 +1304,36 @@
         body: JSON.stringify(payload),
       });
 
+      let nonDefaultPortApplied = null;
       if (advPerPageIp.checked) {
         const inputs = advPageIps.querySelectorAll(".adv-page-ip-input");
         for (const inp of inputs) {
           const pid = inp.dataset.pageId;
           const ipVal = inp.value.trim();
           const existingPage = snap.pages.find((p) => p.id === pid);
-          if (existingPage && ipVal !== existingPage.target_ip) {
+          const existingStr = existingPage
+            ? formatEndpointInput(existingPage.target_ip, existingPage.target_port || DEFAULT_ARTNET_PORT)
+            : "";
+          if (existingPage && ipVal !== existingStr) {
             snap = await apiRequest(`/api/pages/${encodeURIComponent(pid)}/target-ip`, {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ target_ip: ipVal }),
             });
+            const updatedPage = snap.pages.find((p) => p.id === pid);
+            if (updatedPage && updatedPage.target_port && updatedPage.target_port !== DEFAULT_ARTNET_PORT) {
+              nonDefaultPortApplied = updatedPage.target_port;
+            }
           }
         }
       }
 
       applySnapshot(snap, activePageId);
-      targetIpInput.value = activeTargetIp();
+      targetIpInput.value = activeTargetDisplayValue();
       advancedModal.hidden = true;
+      if (nonDefaultPortApplied !== null) {
+        showToast(`Warning: Port ${nonDefaultPortApplied} applied (default 6454 is recommended for Art-Net).`, "warn");
+      }
     } catch (err) {
       advError.textContent = err.message;
       advError.hidden = false;
