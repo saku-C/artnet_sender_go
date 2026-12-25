@@ -701,12 +701,6 @@ html, body {
   border-bottom: 1px solid var(--win-border-light);
 }
 
-.viz-target-select {
-  height: 22px;
-  font-size: 11px;
-  font-family: Consolas, ui-monospace, Menlo, monospace;
-}
-
 .viz-pills {
   display: inline-flex;
   align-items: center;
@@ -864,6 +858,7 @@ html, body {
 
 .adv-section[hidden],
 .adv-page-ip-list[hidden],
+.adv-warn[hidden],
 .adv-error[hidden] {
   display: none;
 }
@@ -950,6 +945,15 @@ html, body {
   color: #808080;
   border-color: #c4c4c4;
   cursor: not-allowed;
+}
+
+.adv-warn {
+  color: #7a4f00;
+  font-size: 12px;
+  background: #fff8e1;
+  border: 1px solid #e6b800;
+  border-radius: 2px;
+  padding: 6px 8px;
 }
 
 .adv-error {
