@@ -693,21 +693,20 @@ html, body {
 
 .visualizer-toolbar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  padding: 4px 6px 2px;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 4px 6px 0 4px;
   background: var(--win-bg);
 }
 
 .viz-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: flex-end;
   gap: 1px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 2px 4px 0;
-  background: var(--win-bg);
   position: relative;
   z-index: 2;
 }
@@ -723,7 +722,7 @@ html, body {
   border: 1px solid var(--win-border);
   border-bottom: none;
   border-radius: 2px 2px 0 0;
-  padding: 2px 8px 3px;
+  padding: 3px 8px 4px;
   font-size: 11px;
   font-family: inherit;
   cursor: pointer;
@@ -737,16 +736,18 @@ html, body {
 
 .viz-tab.active {
   background: #e6e6e6;
-  padding-top: 4px;
-  padding-bottom: 4px;
+  padding-top: 5px;
+  padding-bottom: 5px;
   margin-bottom: -1px;
   border-bottom: 1px solid #e6e6e6;
   font-weight: 600;
 }
 
 .viz-right {
+  flex-shrink: 0;
   margin-left: auto;
   gap: 4px;
+  padding-bottom: 3px;
 }
 
 .viz-meta {
