@@ -34,7 +34,9 @@
       </div>
 
       <div class="inline-group right-group">
+        <button id="btn-visualizer" type="button" class="ttk-btn" title="DMX Monitor (32×16 / 512ch)">Visualizer</button>
         <button id="btn-mobile" type="button" class="ttk-btn" title="スマホ/タブレット接続用 QR コード">QR</button>
+        <button id="btn-advanced" type="button" class="ttk-btn" title="高度な設定 (Enttec / Port / Per-Page IP)">Advanced</button>
         <button id="btn-update" type="button" class="ttk-btn">Update</button>
       </div>
     </header>
@@ -72,6 +74,91 @@
 
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- DMX Visualizer Modal (Daslight-style 32x16 = 512ch) -->
+  <div id="visualizer-modal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-visualizer" role="dialog" aria-modal="true" aria-labelledby="visualizer-modal-title">
+      <div class="modal-header">
+        <h2 id="visualizer-modal-title">DMX Monitor (512ch)</h2>
+        <button id="btn-close-visualizer" type="button" class="btn-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="visualizer-toolbar">
+        <div class="inline-group">
+          <label for="viz-universe-input" class="viz-label">Universe</label>
+          <input id="viz-universe-input" class="viz-input" type="text" inputmode="numeric" value="0" aria-label="Visualizer Universe">
+          <div id="viz-universe-pills" class="viz-pills"></div>
+        </div>
+        <div id="viz-target-group" class="inline-group" hidden>
+          <label for="viz-target-select" class="viz-label">Target IP</label>
+          <select id="viz-target-select" class="viz-select" aria-label="Visualizer Target IP"></select>
+        </div>
+        <div class="inline-group viz-right">
+          <span id="viz-active-count" class="viz-meta">Active: 0 / 512</span>
+          <button id="btn-viz-unit" type="button" class="viz-btn" title="表示単位切替 (0-255 / %)">0-255</button>
+        </div>
+      </div>
+      <div class="visualizer-scroll">
+        <div id="dmx-grid" class="dmx-grid" aria-label="512 Channel DMX Grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Advanced Settings Modal -->
+  <div id="advanced-modal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-advanced" role="dialog" aria-modal="true" aria-labelledby="advanced-modal-title">
+      <div class="modal-header">
+        <h2 id="advanced-modal-title">Advanced Settings</h2>
+        <button id="btn-close-advanced" type="button" class="btn-close" aria-label="Close">&times;</button>
+      </div>
+      <form id="advanced-form" class="modal-body" autocomplete="off">
+        <div class="adv-section">
+          <label class="adv-label" for="adv-output-mode">Output</label>
+          <select id="adv-output-mode" class="ttk-select adv-full">
+            <option value="artnet">Art-Net (UDP)</option>
+            <option value="enttec_usb_pro">Enttec DMX USB Pro (Serial)</option>
+          </select>
+        </div>
+
+        <div id="adv-artnet-group" class="adv-section">
+          <label class="adv-label" for="adv-artnet-port">Art-Net UDP Port</label>
+          <div class="inline-group">
+            <input id="adv-artnet-port" class="ttk-entry adv-port-input" type="text" inputmode="numeric" value="6454">
+            <button id="btn-reset-port" type="button" class="ttk-btn">Default (6454)</button>
+          </div>
+          <p class="adv-hint">Keep default 6454 unless required (standard Art-Net port).</p>
+        </div>
+
+        <div id="adv-enttec-group" class="adv-section" hidden>
+          <label class="adv-label" for="adv-serial-select">Serial Port (COM / TTY)</label>
+          <div class="inline-group">
+            <select id="adv-serial-select" class="ttk-select adv-flex"></select>
+            <button id="btn-refresh-serial" type="button" class="ttk-btn">Refresh</button>
+          </div>
+          <input id="adv-serial-custom" class="ttk-entry adv-full" type="text" placeholder="e.g. COM3 or /dev/ttyUSB0">
+          <div class="inline-group" style="margin-top:4px">
+            <label class="adv-label" for="adv-enttec-universe">Output Universe</label>
+            <input id="adv-enttec-universe" class="ttk-entry adv-port-input" type="text" inputmode="numeric" value="0">
+          </div>
+        </div>
+
+        <div class="adv-section adv-divider">
+          <label class="adv-checkbox-row">
+            <input id="adv-per-page-ip" type="checkbox">
+            <span>Per-page Target IP（ページごとに送信先 IP を設定）</span>
+          </label>
+          <p class="adv-hint">Each page uses its own Target IP in Art-Net mode.</p>
+          <div id="adv-page-ips" class="adv-page-ip-list" hidden></div>
+        </div>
+
+        <div id="adv-error" class="adv-error" hidden></div>
+
+        <div class="modal-actions">
+          <button id="btn-cancel-advanced" type="button" class="ttk-btn">Cancel</button>
+          <button id="btn-save-advanced" type="submit" class="ttk-btn">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- Mobile / QR Modal -->
   <div id="mobile-modal" class="modal-backdrop" hidden>

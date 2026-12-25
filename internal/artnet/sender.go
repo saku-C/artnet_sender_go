@@ -2,6 +2,7 @@ package artnet
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sort"
@@ -12,7 +13,9 @@ import (
 
 const (
 	// Port is the standard Art-Net UDP port.
-	Port = 6454
+	Port    = 6454
+	MinPort = 1
+	MaxPort = 65535
 
 	MaxUniverse = 32767
 	MinChannel  = 1
@@ -23,22 +26,46 @@ const (
 	DefaultBroadcastIP = "255.255.255.255"
 	SendInterval       = 25 * time.Millisecond // 40Hz
 
+	OutputArtNet       = "artnet"
+	OutputEnttecUSBPro = "enttec_usb_pro"
+
 	headerSize = 18
 	dmxSize    = 512
 	packetSize = headerSize + dmxSize
+
+	enttecStartByte  = 0x7E
+	enttecEndByte    = 0xE7
+	enttecLabelDMX   = 0x06
+	enttecPacketSize = 4 + 1 + dmxSize + 1 // header(4) + startcode(1) + dmx(512) + end(1) = 518
 )
 
 // ChannelValue represents a single DMX channel assignment used when loading state.
+// If TargetIP is empty, the sender's global target IP is used.
 type ChannelValue struct {
+	TargetIP string
 	Universe int
 	Channel  int
 	Value    int
+}
+
+// OutputConfig describes the active output transport configuration.
+type OutputConfig struct {
+	OutputMode     string `json:"output_mode"` // "artnet" or "enttec_usb_pro"
+	ArtNetPort     int    `json:"artnet_port"`
+	SerialPort     string `json:"serial_port"`
+	EnttecUniverse int    `json:"enttec_universe"`
 }
 
 // packetConn is the minimal UDP interface used by Sender, allowing unit tests to inject fakes.
 type packetConn interface {
 	WriteTo(p []byte, addr net.Addr) (int, error)
 	Close() error
+}
+
+// serialWriter is the minimal serial port interface for Enttec DMX USB Pro.
+type serialWriter interface {
+	io.Writer
+	io.Closer
 }
 
 // ValidateIPv4 validates and normalizes an IPv4 address string.
@@ -54,6 +81,14 @@ func ValidateIPv4(raw string) (string, error) {
 		return "", fmt.Errorf("Invalid IPv4 address: %s", display)
 	}
 	return addr.String(), nil
+}
+
+// ValidatePort validates a UDP port number (1..65535).
+func ValidatePort(port int) error {
+	if port < MinPort || port > MaxPort {
+		return fmt.Errorf("Port must be between %d and %d.", MinPort, MaxPort)
+	}
+	return nil
 }
 
 // MakePacket builds a 530-byte ArtDMX (OpOutput 0x5000, ProtVer 14) packet.
@@ -79,17 +114,44 @@ func MakePacket(universe int, dmx []byte) []byte {
 	return pkt
 }
 
-// Sender continuously transmits active Art-Net DMX universes at 40Hz over UDP.
+// MakeEnttecUSBProPacket builds a 518-byte Enttec DMX USB Pro Output Only Send DMX frame (Label 0x06).
+func MakeEnttecUSBProPacket(dmx []byte) []byte {
+	pkt := make([]byte, enttecPacketSize)
+	pkt[0] = enttecStartByte
+	pkt[1] = enttecLabelDMX
+	// Payload length = 1 (DMX start code) + 512 (channels) = 513 (little-endian: 0x01, 0x02)
+	payloadLen := 1 + dmxSize
+	pkt[2] = byte(payloadLen & 0xFF)
+	pkt[3] = byte((payloadLen >> 8) & 0xFF)
+	// DMX512 start code = 0x00
+	pkt[4] = 0x00
+	copy(pkt[5:5+dmxSize], dmx)
+	pkt[5+dmxSize] = enttecEndByte
+	return pkt
+}
+
+// Sender continuously transmits active DMX universes at 40Hz over Art-Net UDP or Enttec DMX USB Pro.
 type Sender struct {
-	mu        sync.Mutex
-	conn      packetConn
-	targetIP  string
-	lastError string
+	mu             sync.Mutex
+	conn           packetConn
+	serial         serialWriter
+	openSerialFn   func(string) (serialWriter, error)
+	outputMode     string
+	artnetPort     int
+	serialPort     string
+	enttecUniverse int
+	targetIP       string
+	lastError      string
+
+	// universes stores global-target DMX buffers (used when targetIP == "").
 	universes map[int][dmxSize]byte
-	running   bool
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	interval  time.Duration
+	// targetUniverses stores per-IP DMX buffers keyed by target IPv4 string (used when per-page IP is enabled).
+	targetUniverses map[string]map[int][dmxSize]byte
+
+	running  bool
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+	interval time.Duration
 }
 
 // NewSender creates and starts a Sender bound to an ephemeral IPv4 UDP socket with SO_BROADCAST enabled.
@@ -106,19 +168,24 @@ func newSenderWithConn(conn packetConn, interval time.Duration) *Sender {
 		interval = SendInterval
 	}
 	s := &Sender{
-		conn:      conn,
-		targetIP:  DefaultTargetIP,
-		universes: make(map[int][dmxSize]byte),
-		running:   true,
-		stopCh:    make(chan struct{}),
-		doneCh:    make(chan struct{}),
-		interval:  interval,
+		conn:            conn,
+		openSerialFn:    openSerialPort,
+		outputMode:      OutputArtNet,
+		artnetPort:      Port,
+		enttecUniverse:  0,
+		targetIP:        DefaultTargetIP,
+		universes:       make(map[int][dmxSize]byte),
+		targetUniverses: make(map[string]map[int][dmxSize]byte),
+		running:         true,
+		stopCh:          make(chan struct{}),
+		doneCh:          make(chan struct{}),
+		interval:        interval,
 	}
 	go s.sendLoop()
 	return s
 }
 
-// SetIP validates and updates the Art-Net destination IPv4 address.
+// SetIP validates and updates the global Art-Net destination IPv4 address.
 func (s *Sender) SetIP(ip string) (string, error) {
 	validated, err := ValidateIPv4(ip)
 	if err != nil {
@@ -131,14 +198,103 @@ func (s *Sender) SetIP(ip string) (string, error) {
 	return validated, nil
 }
 
-// LoadState atomically replaces the target IP and all active universe buffers.
+// OutputConfig returns the current output transport configuration.
+func (s *Sender) OutputConfig() OutputConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return OutputConfig{
+		OutputMode:     s.outputMode,
+		ArtNetPort:     s.artnetPort,
+		SerialPort:     s.serialPort,
+		EnttecUniverse: s.enttecUniverse,
+	}
+}
+
+// ConfigureOutput updates output mode (artnet / enttec_usb_pro), Art-Net port, serial port, and Enttec universe.
+func (s *Sender) ConfigureOutput(cfg OutputConfig) (OutputConfig, error) {
+	mode := strings.TrimSpace(cfg.OutputMode)
+	if mode == "" {
+		mode = OutputArtNet
+	}
+	if mode != OutputArtNet && mode != OutputEnttecUSBPro {
+		return OutputConfig{}, fmt.Errorf("Invalid output mode: %q", mode)
+	}
+	if err := ValidatePort(cfg.ArtNetPort); err != nil {
+		return OutputConfig{}, err
+	}
+	if cfg.EnttecUniverse < 0 || cfg.EnttecUniverse > MaxUniverse {
+		return OutputConfig{}, fmt.Errorf("Enttec universe must be between 0 and %d.", MaxUniverse)
+	}
+	serialName := strings.TrimSpace(cfg.SerialPort)
+	if mode == OutputEnttecUSBPro && serialName == "" {
+		return OutputConfig{}, fmt.Errorf("Serial port is required for Enttec DMX USB Pro.")
+	}
+
+	// Open serial port before taking lock if switching to Enttec or changing COM port.
+	s.mu.Lock()
+	needReopen := mode == OutputEnttecUSBPro && (s.outputMode != OutputEnttecUSBPro || s.serialPort != serialName || s.serial == nil)
+	openFn := s.openSerialFn
+	oldSerial := s.serial
+	if needReopen && oldSerial != nil {
+		// Close existing handle before reopening the same or another COM port.
+		s.serial = nil
+	}
+	s.mu.Unlock()
+
+	if needReopen && oldSerial != nil {
+		_ = oldSerial.Close()
+		oldSerial = nil
+	}
+
+	var newSerial serialWriter
+	if needReopen {
+		sw, err := openFn(serialName)
+		if err != nil {
+			return OutputConfig{}, err
+		}
+		newSerial = sw
+	}
+
+	s.mu.Lock()
+	var toClose serialWriter
+	if mode == OutputArtNet {
+		if s.serial != nil {
+			toClose = s.serial
+			s.serial = nil
+		}
+	} else if newSerial != nil {
+		toClose = s.serial
+		s.serial = newSerial
+	}
+	s.outputMode = mode
+	s.artnetPort = cfg.ArtNetPort
+	s.serialPort = serialName
+	s.enttecUniverse = cfg.EnttecUniverse
+	s.lastError = ""
+	applied := OutputConfig{
+		OutputMode:     s.outputMode,
+		ArtNetPort:     s.artnetPort,
+		SerialPort:     s.serialPort,
+		EnttecUniverse: s.enttecUniverse,
+	}
+	s.mu.Unlock()
+
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+	return applied, nil
+}
+
+// LoadState atomically replaces the global target IP and all active universe buffers.
 func (s *Sender) LoadState(targetIP string, entries []ChannelValue) (string, error) {
 	validated, err := ValidateIPv4(targetIP)
 	if err != nil {
 		return "", err
 	}
 
-	nextUniverses := make(map[int][dmxSize]byte)
+	nextGlobal := make(map[int][dmxSize]byte)
+	nextPerTarget := make(map[string]map[int][dmxSize]byte)
+
 	for _, e := range entries {
 		if e.Universe < 0 || e.Universe > MaxUniverse {
 			continue
@@ -147,22 +303,42 @@ func (s *Sender) LoadState(targetIP string, entries []ChannelValue) (string, err
 			continue
 		}
 		clamped := clampDMX(e.Value)
-		buf := nextUniverses[e.Universe]
-		buf[e.Channel-1] = byte(clamped)
-		nextUniverses[e.Universe] = buf
+		if e.TargetIP != "" {
+			tIP, err := ValidateIPv4(e.TargetIP)
+			if err != nil {
+				continue
+			}
+			uMap, ok := nextPerTarget[tIP]
+			if !ok {
+				uMap = make(map[int][dmxSize]byte)
+				nextPerTarget[tIP] = uMap
+			}
+			buf := uMap[e.Universe]
+			buf[e.Channel-1] = byte(clamped)
+			uMap[e.Universe] = buf
+		} else {
+			buf := nextGlobal[e.Universe]
+			buf[e.Channel-1] = byte(clamped)
+			nextGlobal[e.Universe] = buf
+		}
 	}
 
 	s.mu.Lock()
 	s.targetIP = validated
 	s.lastError = ""
-	s.universes = nextUniverses
+	s.universes = nextGlobal
+	s.targetUniverses = nextPerTarget
 	s.mu.Unlock()
 	return validated, nil
 }
 
-// SetValue updates a single DMX channel value (clamped to 0..255).
-// Out-of-range universes or channels are ignored.
+// SetValue updates a single DMX channel value (clamped to 0..255) on the global target.
 func (s *Sender) SetValue(universe, channel, value int) {
+	s.SetValueForTarget("", universe, channel, value)
+}
+
+// SetValueForTarget updates a single DMX channel value for a specific target IP (or global target when targetIP == "").
+func (s *Sender) SetValueForTarget(targetIP string, universe, channel, value int) {
 	if universe < 0 || universe > MaxUniverse {
 		return
 	}
@@ -171,6 +347,24 @@ func (s *Sender) SetValue(universe, channel, value int) {
 	}
 	clamped := clampDMX(value)
 
+	if targetIP != "" {
+		validated, err := ValidateIPv4(targetIP)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		uMap, ok := s.targetUniverses[validated]
+		if !ok {
+			uMap = make(map[int][dmxSize]byte)
+			s.targetUniverses[validated] = uMap
+		}
+		buf := uMap[universe]
+		buf[channel-1] = byte(clamped)
+		uMap[universe] = buf
+		s.mu.Unlock()
+		return
+	}
+
 	s.mu.Lock()
 	buf := s.universes[universe]
 	buf[channel-1] = byte(clamped)
@@ -178,14 +372,14 @@ func (s *Sender) SetValue(universe, channel, value int) {
 	s.mu.Unlock()
 }
 
-// Status returns the active target IPv4 address and the latest send error (if any).
+// Status returns the active global target IPv4 address and the latest send error (if any).
 func (s *Sender) Status() (targetIP string, lastError string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.targetIP, s.lastError
 }
 
-// SnapshotUniverses returns a copy of all active universe DMX buffers.
+// SnapshotUniverses returns a merged copy of active universe DMX buffers (global + per-target).
 func (s *Sender) SnapshotUniverses() map[int][dmxSize]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,10 +387,79 @@ func (s *Sender) SnapshotUniverses() map[int][dmxSize]byte {
 	for k, v := range s.universes {
 		out[k] = v
 	}
+	for _, uMap := range s.targetUniverses {
+		for u, buf := range uMap {
+			merged := out[u]
+			for i := 0; i < dmxSize; i++ {
+				if buf[i] > merged[i] {
+					merged[i] = buf[i]
+				}
+			}
+			out[u] = merged
+		}
+	}
 	return out
 }
 
-// Stop stops the background send loop and closes the UDP socket. It is safe to call multiple times.
+// SnapshotDMX returns the live 512-channel buffer for the given universe (and optional targetIP).
+// If targetIP is empty, it returns the global buffer (or HTP-merged per-target buffer for that universe).
+func (s *Sender) SnapshotDMX(targetIP string, universe int) [dmxSize]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if targetIP != "" {
+		if uMap, ok := s.targetUniverses[targetIP]; ok {
+			if buf, ok := uMap[universe]; ok {
+				return buf
+			}
+		}
+		if targetIP == s.targetIP {
+			if buf, ok := s.universes[universe]; ok {
+				return buf
+			}
+		}
+		return [dmxSize]byte{}
+	}
+	if buf, ok := s.universes[universe]; ok {
+		return buf
+	}
+	var merged [dmxSize]byte
+	for _, uMap := range s.targetUniverses {
+		if buf, ok := uMap[universe]; ok {
+			for i := 0; i < dmxSize; i++ {
+				if buf[i] > merged[i] {
+					merged[i] = buf[i]
+				}
+			}
+		}
+	}
+	return merged
+}
+
+// ActiveUniverses returns a sorted list of currently active universe numbers.
+func (s *Sender) ActiveUniverses() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[int]struct{})
+	for u := range s.universes {
+		seen[u] = struct{}{}
+	}
+	for _, uMap := range s.targetUniverses {
+		for u := range uMap {
+			seen[u] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return []int{0}
+	}
+	out := make([]int, 0, len(seen))
+	for u := range seen {
+		out = append(out, u)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// Stop stops the background send loop and closes the UDP socket and serial port. It is safe to call multiple times.
 func (s *Sender) Stop() {
 	s.mu.Lock()
 	if !s.running {
@@ -206,6 +469,8 @@ func (s *Sender) Stop() {
 	s.running = false
 	close(s.stopCh)
 	conn := s.conn
+	ser := s.serial
+	s.serial = nil
 	s.mu.Unlock()
 
 	select {
@@ -215,6 +480,9 @@ func (s *Sender) Stop() {
 
 	if conn != nil {
 		_ = conn.Close()
+	}
+	if ser != nil {
+		_ = ser.Close()
 	}
 }
 
@@ -236,38 +504,116 @@ func (s *Sender) sendLoop() {
 
 func (s *Sender) sendOnce() {
 	s.mu.Lock()
-	if !s.running || len(s.universes) == 0 {
+	if !s.running {
 		s.mu.Unlock()
 		return
 	}
+	mode := s.outputMode
+	port := s.artnetPort
 	targetIP := s.targetIP
+	enttecUni := s.enttecUniverse
+	serialPortName := s.serialPort
 	conn := s.conn
-	keys := make([]int, 0, len(s.universes))
-	snapshot := make(map[int][dmxSize]byte, len(s.universes))
-	for k, v := range s.universes {
-		keys = append(keys, k)
-		snapshot[k] = v
+	ser := s.serial
+
+	if mode == OutputEnttecUSBPro {
+		// Merge global + per-target values for enttecUni (HTP) so Enttec outputs all faders on that universe.
+		var dmx [dmxSize]byte
+		hasData := false
+		if buf, ok := s.universes[enttecUni]; ok {
+			dmx = buf
+			hasData = true
+		}
+		for _, uMap := range s.targetUniverses {
+			if buf, ok := uMap[enttecUni]; ok {
+				hasData = true
+				for i := 0; i < dmxSize; i++ {
+					if buf[i] > dmx[i] {
+						dmx[i] = buf[i]
+					}
+				}
+			}
+		}
+		s.mu.Unlock()
+
+		if ser == nil {
+			s.mu.Lock()
+			if s.outputMode == OutputEnttecUSBPro && s.serialPort == serialPortName {
+				s.lastError = fmt.Sprintf("Enttec USB Pro not connected (%s)", serialPortName)
+			}
+			s.mu.Unlock()
+			return
+		}
+		_ = hasData // Enttec continuously refreshes 512ch frame even at 0 so fixtures stay in sync
+		pkt := MakeEnttecUSBProPacket(dmx[:])
+		var sendErr string
+		if _, err := ser.Write(pkt); err != nil {
+			sendErr = fmt.Sprintf("Enttec send failed (%s): %v", serialPortName, err)
+		}
+		s.mu.Lock()
+		if s.outputMode == OutputEnttecUSBPro && s.serialPort == serialPortName {
+			s.lastError = sendErr
+		}
+		s.mu.Unlock()
+		return
+	}
+
+	// Art-Net UDP mode: gather global + per-target frames.
+	type frame struct {
+		ip       string
+		universe int
+		dmx      [dmxSize]byte
+	}
+	var frames []frame
+	if len(s.universes) > 0 {
+		keys := make([]int, 0, len(s.universes))
+		for u := range s.universes {
+			keys = append(keys, u)
+		}
+		sort.Ints(keys)
+		for _, u := range keys {
+			frames = append(frames, frame{ip: targetIP, universe: u, dmx: s.universes[u]})
+		}
+	}
+	if len(s.targetUniverses) > 0 {
+		ips := make([]string, 0, len(s.targetUniverses))
+		for ip := range s.targetUniverses {
+			ips = append(ips, ip)
+		}
+		sort.Strings(ips)
+		for _, ip := range ips {
+			uMap := s.targetUniverses[ip]
+			keys := make([]int, 0, len(uMap))
+			for u := range uMap {
+				keys = append(keys, u)
+			}
+			sort.Ints(keys)
+			for _, u := range keys {
+				frames = append(frames, frame{ip: ip, universe: u, dmx: uMap[u]})
+			}
+		}
 	}
 	s.mu.Unlock()
 
-	sort.Ints(keys)
-	addr := &net.UDPAddr{
-		IP:   net.ParseIP(targetIP),
-		Port: Port,
+	if len(frames) == 0 {
+		return
 	}
 
 	var sendErr string
-	for _, u := range keys {
-		dmx := snapshot[u]
-		pkt := MakePacket(u, dmx[:])
+	for _, fr := range frames {
+		addr := &net.UDPAddr{
+			IP:   net.ParseIP(fr.ip),
+			Port: port,
+		}
+		pkt := MakePacket(fr.universe, fr.dmx[:])
 		if _, err := conn.WriteTo(pkt, addr); err != nil {
-			sendErr = fmt.Sprintf("Send failed (%s:%d): %v", targetIP, Port, err)
+			sendErr = fmt.Sprintf("Send failed (%s:%d): %v", fr.ip, port, err)
 			break
 		}
 	}
 
 	s.mu.Lock()
-	if s.targetIP == targetIP {
+	if s.outputMode == OutputArtNet && s.targetIP == targetIP && s.artnetPort == port {
 		s.lastError = sendErr
 	}
 	s.mu.Unlock()

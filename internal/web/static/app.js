@@ -30,7 +30,9 @@
   const btnImport = document.getElementById("btn-import");
   const importFileInput = document.getElementById("import-file-input");
   const btnExport = document.getElementById("btn-export");
+  const btnVisualizer = document.getElementById("btn-visualizer");
   const btnMobile = document.getElementById("btn-mobile");
+  const btnAdvanced = document.getElementById("btn-advanced");
   const btnUpdate = document.getElementById("btn-update");
   const pageTabs = document.getElementById("page-tabs");
   const renamePageForm = document.getElementById("rename-page-form");
@@ -44,6 +46,33 @@
   const faderStrip = document.getElementById("fader-strip");
   const emptyHint = document.getElementById("empty-hint");
   const toastEl = document.getElementById("toast");
+
+  const visualizerModal = document.getElementById("visualizer-modal");
+  const btnCloseVisualizer = document.getElementById("btn-close-visualizer");
+  const vizUniverseInput = document.getElementById("viz-universe-input");
+  const vizUniversePills = document.getElementById("viz-universe-pills");
+  const vizTargetGroup = document.getElementById("viz-target-group");
+  const vizTargetSelect = document.getElementById("viz-target-select");
+  const vizActiveCount = document.getElementById("viz-active-count");
+  const btnVizUnit = document.getElementById("btn-viz-unit");
+  const dmxGrid = document.getElementById("dmx-grid");
+
+  const advancedModal = document.getElementById("advanced-modal");
+  const btnCloseAdvanced = document.getElementById("btn-close-advanced");
+  const btnCancelAdvanced = document.getElementById("btn-cancel-advanced");
+  const advancedForm = document.getElementById("advanced-form");
+  const advOutputMode = document.getElementById("adv-output-mode");
+  const advArtnetGroup = document.getElementById("adv-artnet-group");
+  const advArtnetPort = document.getElementById("adv-artnet-port");
+  const btnResetPort = document.getElementById("btn-reset-port");
+  const advEnttecGroup = document.getElementById("adv-enttec-group");
+  const advSerialSelect = document.getElementById("adv-serial-select");
+  const btnRefreshSerial = document.getElementById("btn-refresh-serial");
+  const advSerialCustom = document.getElementById("adv-serial-custom");
+  const advEnttecUniverse = document.getElementById("adv-enttec-universe");
+  const advPerPageIp = document.getElementById("adv-per-page-ip");
+  const advPageIps = document.getElementById("adv-page-ips");
+  const advError = document.getElementById("adv-error");
 
   const mobileModal = document.getElementById("mobile-modal");
   const btnCloseModal = document.getElementById("btn-close-modal");
@@ -87,15 +116,35 @@
     return appState.pages[0];
   }
 
+  function activeTargetIp() {
+    if (!appState) return "127.0.0.1";
+    if (appState.settings && appState.settings.per_page_ip) {
+      const cur = currentPage();
+      if (cur && cur.target_ip) return cur.target_ip;
+    }
+    return appState.target_ip;
+  }
+
   function updateStatusBar() {
     if (!appState) return;
     if (appState.last_error) {
       statusBar.classList.add("error");
       statusText.textContent = appState.last_error;
-    } else {
-      statusBar.classList.remove("error");
-      statusText.textContent = `Target: ${appState.target_ip}:${appState.port}`;
+      return;
     }
+    statusBar.classList.remove("error");
+    const cfg = appState.settings;
+    if (cfg && cfg.output_mode === "enttec_usb_pro") {
+      statusText.textContent = `Output: Enttec DMX USB Pro (${cfg.serial_port || "unset"}, U:${cfg.enttec_universe})`;
+      return;
+    }
+    if (cfg && cfg.per_page_ip) {
+      const cur = currentPage();
+      const pName = cur ? cur.name : "Page";
+      statusText.textContent = `Target (${pName}): ${activeTargetIp()}:${appState.port}`;
+      return;
+    }
+    statusText.textContent = `Target: ${appState.target_ip}:${appState.port}`;
   }
 
   function applySnapshot(snap, preferredPageId = null) {
@@ -115,11 +164,15 @@
     }
 
     if (document.activeElement !== targetIpInput) {
-      targetIpInput.value = snap.target_ip;
+      targetIpInput.value = activeTargetIp();
     }
     updateStatusBar();
     renderPages();
     renderFaders();
+    if (!visualizerModal.hidden) {
+      syncVisualizerTargetOptions();
+      fetchVisualizerDMX();
+    }
   }
 
   function renderPages() {
@@ -135,6 +188,11 @@
       btn.addEventListener("click", () => {
         if (activePageId === page.id) return;
         activePageId = page.id;
+        if (document.activeElement !== targetIpInput) {
+          targetIpInput.value = activeTargetIp();
+        }
+        clearPollResult();
+        updateStatusBar();
         renderPages();
         renderFaders();
       });
@@ -622,23 +680,29 @@
   async function commitTargetIp() {
     if (committingIp) return;
     const raw = targetIpInput.value.trim();
-    if (appState && raw === appState.target_ip) {
-      targetIpInput.value = appState.target_ip;
+    const expectedCurrent = activeTargetIp();
+    if (appState && raw === expectedCurrent) {
+      targetIpInput.value = expectedCurrent;
       return;
     }
     committingIp = true;
     try {
-      const snap = await apiRequest("/api/target-ip", {
+      const perPage = Boolean(appState && appState.settings && appState.settings.per_page_ip);
+      const cur = currentPage();
+      const url = (perPage && cur)
+        ? `/api/pages/${encodeURIComponent(cur.id)}/target-ip`
+        : "/api/target-ip";
+      const snap = await apiRequest(url, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target_ip: targetIpInput.value }),
       });
-      targetIpInput.value = snap.target_ip;
       clearPollResult();
       applySnapshot(snap, activePageId);
+      targetIpInput.value = activeTargetIp();
     } catch (err) {
       showToast(`Invalid IP: ${err.message}`, true);
-      if (appState) targetIpInput.value = appState.target_ip;
+      if (appState) targetIpInput.value = activeTargetIp();
     } finally {
       committingIp = false;
     }
@@ -698,7 +762,11 @@
     btnPoll.textContent = "Polling...";
     clearPollResult();
     try {
-      const res = await apiRequest("/api/poll", { method: "POST" });
+      const res = await apiRequest("/api/poll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_ip: activeTargetIp() }),
+      });
       if (Array.isArray(res.suggestions)) {
         ipSuggestions = res.suggestions;
       }
@@ -826,6 +894,381 @@
 
   btnExport.addEventListener("click", () => {
     window.location.href = "/api/export";
+  });
+
+  // =========================
+  // DMX Visualizer (32x16 = 512ch, Daslight-style)
+  // =========================
+  let vizUniverse = 0;
+  let vizTargetIp = "";
+  let vizUnitPercent = false;
+  let vizCells = null; // 512 cached cell refs
+  let vizValues = new Uint8Array(512);
+
+  function ensureVisualizerGrid() {
+    if (vizCells) return;
+    vizCells = new Array(512);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < 512; i++) {
+      const ch = i + 1;
+      const cell = document.createElement("div");
+      cell.className = "dmx-cell";
+      if (ch % 8 === 0 && ch % 32 !== 0) {
+        cell.classList.add("col-group-end");
+      }
+      const row = Math.floor(i / 32);
+      if ((row + 1) % 4 === 0 && row < 15) {
+        cell.classList.add("row-group-end");
+      }
+
+      const bar = document.createElement("div");
+      bar.className = "dmx-cell-bar";
+
+      const chLbl = document.createElement("span");
+      chLbl.className = "dmx-cell-ch";
+      chLbl.textContent = String(ch);
+
+      const valLbl = document.createElement("span");
+      valLbl.className = "dmx-cell-val";
+      valLbl.textContent = "0";
+
+      cell.append(bar, chLbl, valLbl);
+      frag.appendChild(cell);
+      vizCells[i] = { cell, bar, valLbl };
+    }
+    dmxGrid.appendChild(frag);
+  }
+
+  function findFaderNameForChannel(universe, channel) {
+    if (!appState) return "";
+    const perPage = Boolean(appState.settings && appState.settings.per_page_ip);
+    for (const p of appState.pages) {
+      if (perPage && vizTargetIp && p.target_ip !== vizTargetIp) continue;
+      for (const f of p.faders) {
+        if (f.universe === universe && f.channel === channel) {
+          return f.name;
+        }
+      }
+    }
+    return "";
+  }
+
+  function updateVisualizerCell(channelIndex, val) {
+    if (!vizCells) return;
+    const clamped = Math.max(0, Math.min(MAX_DMX, val));
+    vizValues[channelIndex] = clamped;
+    const ref = vizCells[channelIndex];
+    const pct = (clamped / MAX_DMX) * 100;
+    ref.bar.style.height = `${pct.toFixed(1)}%`;
+    ref.valLbl.textContent = vizUnitPercent ? `${Math.round(pct)}%` : String(clamped);
+    ref.cell.classList.toggle("active", clamped > 0);
+    ref.cell.classList.toggle("full", clamped === MAX_DMX);
+
+    const ch = channelIndex + 1;
+    const fname = findFaderNameForChannel(vizUniverse, ch);
+    ref.cell.title = fname
+      ? `U:${vizUniverse} CH:${ch} = ${clamped} (${Math.round(pct)}%) — ${fname}`
+      : `U:${vizUniverse} CH:${ch} = ${clamped} (${Math.round(pct)}%)`;
+  }
+
+  function updateVisualizerActiveCount() {
+    let active = 0;
+    for (let i = 0; i < 512; i++) {
+      if (vizValues[i] > 0) active++;
+    }
+    vizActiveCount.textContent = `Active: ${active} / 512`;
+  }
+
+  function renderVisualizerPills(activeUniverses) {
+    vizUniversePills.innerHTML = "";
+    const list = (activeUniverses && activeUniverses.length) ? activeUniverses : [0];
+    for (const u of list) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "viz-pill" + (u === vizUniverse ? " active" : "");
+      btn.textContent = `U${u}`;
+      btn.addEventListener("click", () => {
+        vizUniverse = u;
+        vizUniverseInput.value = String(u);
+        fetchVisualizerDMX();
+      });
+      vizUniversePills.appendChild(btn);
+    }
+  }
+
+  function syncVisualizerTargetOptions() {
+    const perPage = Boolean(appState && appState.settings && appState.settings.per_page_ip);
+    if (!perPage) {
+      vizTargetGroup.hidden = true;
+      vizTargetIp = "";
+      return;
+    }
+    vizTargetGroup.hidden = false;
+    const ips = [];
+    const seen = new Set();
+    for (const p of appState.pages) {
+      const ip = p.target_ip || appState.target_ip;
+      if (!seen.has(ip)) {
+        seen.add(ip);
+        ips.push(ip);
+      }
+    }
+    vizTargetSelect.innerHTML = "";
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "All (HTP)";
+    vizTargetSelect.appendChild(allOpt);
+    for (const ip of ips) {
+      const opt = document.createElement("option");
+      opt.value = ip;
+      opt.textContent = ip;
+      vizTargetSelect.appendChild(opt);
+    }
+    if (vizTargetIp && !seen.has(vizTargetIp)) {
+      vizTargetIp = activeTargetIp();
+    }
+    vizTargetSelect.value = vizTargetIp;
+  }
+
+  async function fetchVisualizerDMX() {
+    ensureVisualizerGrid();
+    try {
+      const params = new URLSearchParams({ universe: String(vizUniverse) });
+      if (vizTargetIp) params.set("target_ip", vizTargetIp);
+      const data = await apiRequest(`/api/dmx?${params.toString()}`);
+      renderVisualizerPills(data.active_universes);
+      for (let i = 0; i < 512; i++) {
+        updateVisualizerCell(i, data.values[i] || 0);
+      }
+      updateVisualizerActiveCount();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  btnVisualizer.addEventListener("click", () => {
+    const cur = currentPage();
+    if (cur && cur.faders.length) {
+      vizUniverse = cur.faders[0].universe;
+    }
+    vizUniverseInput.value = String(vizUniverse);
+    if (appState && appState.settings && appState.settings.per_page_ip) {
+      vizTargetIp = activeTargetIp();
+    } else {
+      vizTargetIp = "";
+    }
+    syncVisualizerTargetOptions();
+    visualizerModal.hidden = false;
+    fetchVisualizerDMX();
+  });
+
+  btnCloseVisualizer.addEventListener("click", () => { visualizerModal.hidden = true; });
+  visualizerModal.addEventListener("click", (e) => {
+    if (e.target === visualizerModal) visualizerModal.hidden = true;
+  });
+
+  vizUniverseInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      vizUniverseInput.blur();
+    }
+  });
+  vizUniverseInput.addEventListener("blur", () => {
+    const parsed = Number.parseInt(vizUniverseInput.value.trim(), 10);
+    if (Number.isNaN(parsed) || parsed < 0 || parsed > MAX_UNIVERSE) {
+      vizUniverseInput.value = String(vizUniverse);
+      return;
+    }
+    vizUniverse = parsed;
+    vizUniverseInput.value = String(parsed);
+    fetchVisualizerDMX();
+  });
+
+  vizTargetSelect.addEventListener("change", () => {
+    vizTargetIp = vizTargetSelect.value;
+    fetchVisualizerDMX();
+  });
+
+  btnVizUnit.addEventListener("click", () => {
+    vizUnitPercent = !vizUnitPercent;
+    btnVizUnit.textContent = vizUnitPercent ? "%" : "0-255";
+    for (let i = 0; i < 512; i++) {
+      updateVisualizerCell(i, vizValues[i]);
+    }
+  });
+
+  // =========================
+  // Advanced Settings Modal
+  // =========================
+  function syncAdvancedSections() {
+    const isEnttec = advOutputMode.value === "enttec_usb_pro";
+    advArtnetGroup.hidden = isEnttec;
+    advEnttecGroup.hidden = !isEnttec;
+    advPageIps.hidden = !advPerPageIp.checked;
+  }
+
+  async function refreshSerialPorts(preferredPort = "") {
+    btnRefreshSerial.disabled = true;
+    try {
+      const res = await apiRequest("/api/serial-ports");
+      const ports = (res && Array.isArray(res.ports)) ? res.ports : [];
+      advSerialSelect.innerHTML = "";
+      if (!ports.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "(No COM / serial ports detected)";
+        advSerialSelect.appendChild(opt);
+      } else {
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "-- Select Serial Port --";
+        advSerialSelect.appendChild(placeholder);
+        for (const port of ports) {
+          const opt = document.createElement("option");
+          opt.value = port;
+          opt.textContent = port;
+          advSerialSelect.appendChild(opt);
+        }
+      }
+      if (preferredPort && ports.includes(preferredPort)) {
+        advSerialSelect.value = preferredPort;
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      btnRefreshSerial.disabled = false;
+    }
+  }
+
+  function renderAdvancedPageIPs() {
+    advPageIps.innerHTML = "";
+    if (!appState) return;
+    for (const p of appState.pages) {
+      const row = document.createElement("div");
+      row.className = "adv-page-ip-row";
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "adv-page-ip-name";
+      nameSpan.textContent = p.name;
+
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.inputMode = "decimal";
+      inp.className = "ttk-entry adv-page-ip-input";
+      inp.dataset.pageId = p.id;
+      inp.value = p.target_ip || appState.target_ip;
+
+      row.append(nameSpan, inp);
+      advPageIps.appendChild(row);
+    }
+  }
+
+  async function openAdvancedModal() {
+    if (!appState) return;
+    const cfg = appState.settings || {
+      output_mode: "artnet",
+      artnet_port: 6454,
+      serial_port: "",
+      enttec_universe: 0,
+      per_page_ip: false,
+    };
+    advError.hidden = true;
+    advError.textContent = "";
+    advOutputMode.value = cfg.output_mode || "artnet";
+    advArtnetPort.value = String(cfg.artnet_port || 6454);
+    advSerialCustom.value = cfg.serial_port || "";
+    advEnttecUniverse.value = String(cfg.enttec_universe || 0);
+    advPerPageIp.checked = Boolean(cfg.per_page_ip);
+    renderAdvancedPageIPs();
+    syncAdvancedSections();
+    advancedModal.hidden = false;
+    await refreshSerialPorts(cfg.serial_port || "");
+  }
+
+  btnAdvanced.addEventListener("click", openAdvancedModal);
+  btnCloseAdvanced.addEventListener("click", () => { advancedModal.hidden = true; });
+  btnCancelAdvanced.addEventListener("click", () => { advancedModal.hidden = true; });
+  advancedModal.addEventListener("click", (e) => {
+    if (e.target === advancedModal) advancedModal.hidden = true;
+  });
+
+  advOutputMode.addEventListener("change", syncAdvancedSections);
+  advPerPageIp.addEventListener("change", syncAdvancedSections);
+  btnResetPort.addEventListener("click", () => { advArtnetPort.value = "6454"; });
+  btnRefreshSerial.addEventListener("click", () => refreshSerialPorts(advSerialCustom.value.trim()));
+  advSerialSelect.addEventListener("change", () => {
+    if (advSerialSelect.value) {
+      advSerialCustom.value = advSerialSelect.value;
+    }
+  });
+
+  advancedForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    advError.hidden = true;
+    advError.textContent = "";
+
+    const portNum = Number.parseInt(advArtnetPort.value.trim(), 10);
+    if (Number.isNaN(portNum) || portNum < 1 || portNum > 65535) {
+      advError.textContent = "Port must be an integer between 1 and 65535.";
+      advError.hidden = false;
+      return;
+    }
+
+    const enttecUni = Number.parseInt(advEnttecUniverse.value.trim(), 10);
+    if (Number.isNaN(enttecUni) || enttecUni < 0 || enttecUni > MAX_UNIVERSE) {
+      advError.textContent = `Output Universe must be between 0 and ${MAX_UNIVERSE}.`;
+      advError.hidden = false;
+      return;
+    }
+
+    const serialPort = advSerialCustom.value.trim() || advSerialSelect.value.trim();
+    const payload = {
+      output_mode: advOutputMode.value,
+      artnet_port: portNum,
+      serial_port: serialPort,
+      enttec_universe: enttecUni,
+      per_page_ip: advPerPageIp.checked,
+    };
+
+    try {
+      let snap = await apiRequest("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (advPerPageIp.checked) {
+        const inputs = advPageIps.querySelectorAll(".adv-page-ip-input");
+        for (const inp of inputs) {
+          const pid = inp.dataset.pageId;
+          const ipVal = inp.value.trim();
+          const existingPage = snap.pages.find((p) => p.id === pid);
+          if (existingPage && ipVal !== existingPage.target_ip) {
+            snap = await apiRequest(`/api/pages/${encodeURIComponent(pid)}/target-ip`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ target_ip: ipVal }),
+            });
+          }
+        }
+      }
+
+      applySnapshot(snap, activePageId);
+      targetIpInput.value = activeTargetIp();
+      advancedModal.hidden = true;
+    } catch (err) {
+      advError.textContent = err.message;
+      advError.hidden = false;
+    }
+  });
+
+  // Escape closes any open modal
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!visualizerModal.hidden) visualizerModal.hidden = true;
+    if (!advancedModal.hidden) advancedModal.hidden = true;
+    if (!mobileModal.hidden) mobileModal.hidden = true;
+    if (!updateModal.hidden) updateModal.hidden = true;
   });
 
   // Mobile / QR Modal
@@ -993,17 +1436,31 @@
         if (ev.type === "state" && ev.snapshot) {
           applySnapshot(ev.snapshot, activePageId);
         } else if (ev.type === "fader_value") {
+          const evVal = ev.value ?? 0;
+          const evUni = ev.universe ?? 0;
           if (ev.client_id === clientId && activeDrags.has(ev.fader_id)) {
+            if (!visualizerModal.hidden && evUni === vizUniverse && ev.channel >= 1 && ev.channel <= 512) {
+              if (!vizTargetIp || ev.target_ip === vizTargetIp) {
+                updateVisualizerCell(ev.channel - 1, evVal);
+                updateVisualizerActiveCount();
+              }
+            }
             return;
           }
           if (appState) {
             const p = appState.pages.find((pg) => pg.id === ev.page_id);
             const f = p && p.faders.find((fd) => fd.id === ev.fader_id);
-            if (f) f.value = ev.value;
+            if (f) f.value = evVal;
           }
           if (ev.page_id === activePageId && !activeDrags.has(ev.fader_id)) {
             const card = faderStrip.querySelector(`.fader-card[data-fader-id="${CSS.escape(ev.fader_id)}"]`);
-            if (card) setFaderVisual(card, ev.value);
+            if (card) setFaderVisual(card, evVal);
+          }
+          if (!visualizerModal.hidden && evUni === vizUniverse && ev.channel >= 1 && ev.channel <= 512) {
+            if (!vizTargetIp || ev.target_ip === vizTargetIp) {
+              updateVisualizerCell(ev.channel - 1, evVal);
+              updateVisualizerActiveCount();
+            }
           }
         }
       } catch {

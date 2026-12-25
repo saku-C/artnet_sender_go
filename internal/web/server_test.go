@@ -271,3 +271,67 @@ func TestIPSuggestionsAndPollEndpoints(t *testing.T) {
 		t.Fatalf("expected ok=false when no Art-Net node replies, got: %+v", pollRes)
 	}
 }
+
+func TestVisualizerDMXAndAdvancedSettingsEndpoints(t *testing.T) {
+	_, _, ts := newTestServer(t)
+
+	// GET /api/serial-ports returns JSON array
+	resp, err := http.Get(ts.URL + "/api/serial-ports")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/serial-ports failed: %v", err)
+	}
+	resp.Body.Close()
+
+	// PUT /api/settings updates port and per-page IP
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/settings", strings.NewReader(`{"artnet_port":6455,"per_page_ip":true}`))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/settings failed: %v", err)
+	}
+	var snap state.Snapshot
+	_ = json.NewDecoder(resp.Body).Decode(&snap)
+	resp.Body.Close()
+	if snap.Port != 6455 || !snap.Settings.PerPageIP {
+		t.Fatalf("unexpected settings after PUT: %+v", snap)
+	}
+
+	// PUT /api/pages/{id}/target-ip sets page IP
+	p1 := snap.Pages[0].ID
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/pages/"+p1+"/target-ip", strings.NewReader(`{"target_ip":"192.168.1.77"}`))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT page target-ip failed: %v", err)
+	}
+	resp.Body.Close()
+
+	// Add fader and set ch1=240, then verify GET /api/dmx returns 512 channels with ch1=240
+	resp, err = http.Post(ts.URL+"/api/pages/"+p1+"/faders", "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST fader failed: %v", err)
+	}
+	var addRes struct {
+		Fader state.Fader `json:"fader"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&addRes)
+	resp.Body.Close()
+
+	req, _ = http.NewRequest(http.MethodPatch, ts.URL+"/api/pages/"+p1+"/faders/"+addRes.Fader.ID, strings.NewReader(`{"value":240}`))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH fader failed: %v", err)
+	}
+	resp.Body.Close()
+
+	resp, err = http.Get(ts.URL + "/api/dmx?universe=0&target_ip=192.168.1.77")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/dmx failed: %v", err)
+	}
+	var dmxSnap state.DMXMonitorSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&dmxSnap); err != nil {
+		t.Fatalf("decode /api/dmx failed: %v", err)
+	}
+	resp.Body.Close()
+	if len(dmxSnap.Values) != 512 || dmxSnap.Values[0] != 240 {
+		t.Fatalf("unexpected DMX snapshot: len=%d ch1=%d", len(dmxSnap.Values), dmxSnap.Values[0])
+	}
+}

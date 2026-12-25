@@ -307,3 +307,68 @@ func TestBroadcastTargetIPExportCompatibility(t *testing.T) {
 		t.Fatalf("exported broadcast JSON failed upstream parse: %+v %v", parsed, err)
 	}
 }
+
+func TestPerPageIPAndSettingsAndDMXSnapshot(t *testing.T) {
+	sender, err := artnet.NewSender()
+	if err != nil {
+		t.Fatalf("NewSender failed: %v", err)
+	}
+	defer sender.Stop()
+
+	mgr := NewManager(sender)
+
+	// Update Art-Net port and enable PerPageIP
+	port6455 := 6455
+	perPage := true
+	snap, err := mgr.UpdateSettings(SettingsPatch{
+		ArtNetPort: &port6455,
+		PerPageIP:  &perPage,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings failed: %v", err)
+	}
+	if snap.Port != 6455 || !snap.Settings.PerPageIP {
+		t.Fatalf("unexpected settings snapshot: %+v", snap.Settings)
+	}
+
+	p1 := snap.Pages[0].ID
+	p2, _ := mgr.AddPage()
+
+	if _, err := mgr.SetPageTargetIP(p1, "192.168.1.10"); err != nil {
+		t.Fatalf("SetPageTargetIP p1 failed: %v", err)
+	}
+	if _, err := mgr.SetPageTargetIP(p2.ID, "192.168.1.20"); err != nil {
+		t.Fatalf("SetPageTargetIP p2 failed: %v", err)
+	}
+
+	f1, _, _ := mgr.AddFader(p1)
+	v123 := 123
+	_, _ = mgr.UpdateFader(p1, f1.ID, FaderPatch{Value: &v123})
+
+	f2, _, _ := mgr.AddFader(p2.ID)
+	v200 := 200
+	_, _ = mgr.UpdateFader(p2.ID, f2.ID, FaderPatch{Value: &v200})
+
+	// DMX snapshot per target IP must isolate page 1 and page 2 values
+	dmx1 := mgr.SnapshotDMX("192.168.1.10", 0)
+	dmx2 := mgr.SnapshotDMX("192.168.1.20", 0)
+	if dmx1.Values[0] != 123 || dmx1.Values[1] != 0 {
+		t.Fatalf("unexpected DMX for page 1 target: ch1=%d ch2=%d", dmx1.Values[0], dmx1.Values[1])
+	}
+	if dmx2.Values[0] != 0 || dmx2.Values[1] != 200 {
+		t.Fatalf("unexpected DMX for page 2 target: ch1=%d ch2=%d", dmx2.Values[0], dmx2.Values[1])
+	}
+
+	// Export & re-import preserves per-page IPs
+	exported, err := mgr.ExportJSON()
+	if err != nil {
+		t.Fatalf("ExportJSON failed: %v", err)
+	}
+	reloaded, err := mgr.ImportJSON(exported)
+	if err != nil {
+		t.Fatalf("ImportJSON failed: %v", err)
+	}
+	if !reloaded.Settings.PerPageIP || reloaded.Pages[0].TargetIP != "192.168.1.10" || reloaded.Pages[1].TargetIP != "192.168.1.20" {
+		t.Fatalf("per-page IPs not preserved on roundtrip: %+v", reloaded)
+	}
+}

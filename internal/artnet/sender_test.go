@@ -154,3 +154,93 @@ func TestStopIdempotent(t *testing.T) {
 		t.Fatal("expected underlying conn to be closed on Stop")
 	}
 }
+
+type fakeSerial struct {
+	mu     sync.Mutex
+	frames [][]byte
+	closed bool
+}
+
+func (f *fakeSerial) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.frames = append(f.frames, append([]byte(nil), p...))
+	return len(p), nil
+}
+
+func (f *fakeSerial) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
+
+func TestMakeEnttecUSBProPacket(t *testing.T) {
+	dmx := make([]byte, 512)
+	dmx[0] = 200
+	dmx[511] = 77
+	pkt := MakeEnttecUSBProPacket(dmx)
+
+	if len(pkt) != 518 {
+		t.Fatalf("expected 518-byte Enttec frame, got %d", len(pkt))
+	}
+	if pkt[0] != 0x7E || pkt[1] != 0x06 || pkt[2] != 0x01 || pkt[3] != 0x02 || pkt[4] != 0x00 || pkt[517] != 0xE7 {
+		t.Fatalf("invalid Enttec header/footer: %x ... %x", pkt[:5], pkt[517])
+	}
+	if pkt[5] != 200 || pkt[516] != 77 {
+		t.Fatalf("unexpected Enttec DMX payload: ch1=%d ch512=%d", pkt[5], pkt[516])
+	}
+}
+
+func TestCustomPortMultiTargetAndEnttecOutput(t *testing.T) {
+	fc := &fakeConn{}
+	fs := &fakeSerial{}
+	s := newSenderWithConn(fc, 15*time.Millisecond)
+	s.openSerialFn = func(_ string) (serialWriter, error) { return fs, nil }
+	defer s.Stop()
+
+	// Change UDP port to 6455 and set values on two different target IPs
+	if _, err := s.ConfigureOutput(OutputConfig{OutputMode: OutputArtNet, ArtNetPort: 6455}); err != nil {
+		t.Fatalf("ConfigureOutput custom port failed: %v", err)
+	}
+	s.SetValueForTarget("192.168.1.50", 0, 1, 111)
+	s.SetValueForTarget("192.168.1.51", 0, 2, 222)
+	time.Sleep(50 * time.Millisecond)
+
+	fc.mu.Lock()
+	seen50, seen51 := false, false
+	for _, a := range fc.addrs {
+		if a == "192.168.1.50:6455" {
+			seen50 = true
+		}
+		if a == "192.168.1.51:6455" {
+			seen51 = true
+		}
+	}
+	fc.mu.Unlock()
+	if !seen50 || !seen51 {
+		t.Fatalf("expected packets sent to both targets on port 6455, got seen50=%v seen51=%v", seen50, seen51)
+	}
+
+	// Switch to Enttec DMX USB Pro output on Universe 0
+	if _, err := s.ConfigureOutput(OutputConfig{
+		OutputMode:     OutputEnttecUSBPro,
+		ArtNetPort:     6455,
+		SerialPort:     "COM9",
+		EnttecUniverse: 0,
+	}); err != nil {
+		t.Fatalf("ConfigureOutput Enttec failed: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	fs.mu.Lock()
+	frameCount := len(fs.frames)
+	var last []byte
+	if frameCount > 0 {
+		last = fs.frames[frameCount-1]
+	}
+	fs.mu.Unlock()
+	if frameCount == 0 || len(last) != 518 || last[5] != 111 || last[6] != 222 {
+		t.Fatalf("expected valid Enttec DMX frame with ch1=111 ch2=222, got count=%d", frameCount)
+	}
+}

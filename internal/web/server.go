@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -97,11 +98,15 @@ func NewServer(manager *state.Manager, opts Options) (*Server, error) {
 
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/state", s.handleGetState)
+	s.mux.HandleFunc("GET /api/dmx", s.handleGetDMX)
+	s.mux.HandleFunc("GET /api/serial-ports", s.handleSerialPorts)
+	s.mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	s.mux.HandleFunc("GET /api/ip-suggestions", s.handleIPSuggestions)
 	s.mux.HandleFunc("PUT /api/target-ip", s.handleSetTargetIP)
 	s.mux.HandleFunc("POST /api/poll", s.handlePoll)
 	s.mux.HandleFunc("POST /api/pages", s.handleAddPage)
 	s.mux.HandleFunc("PUT /api/pages/{pageID}", s.handleRenamePage)
+	s.mux.HandleFunc("PUT /api/pages/{pageID}/target-ip", s.handleSetPageTargetIP)
 	s.mux.HandleFunc("DELETE /api/pages/{pageID}", s.handleDeletePage)
 	s.mux.HandleFunc("POST /api/pages/{pageID}/faders", s.handleAddFader)
 	s.mux.HandleFunc("PATCH /api/pages/{pageID}/faders/{faderID}", s.handleUpdateFader)
@@ -144,6 +149,71 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.manager.Snapshot())
+}
+
+func (s *Server) handleGetDMX(w http.ResponseWriter, r *http.Request) {
+	universe := 0
+	if rawU := strings.TrimSpace(r.URL.Query().Get("universe")); rawU != "" {
+		u, err := strconv.Atoi(rawU)
+		if err != nil || u < 0 || u > artnet.MaxUniverse {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Universe must be between 0 and %d.", artnet.MaxUniverse))
+			return
+		}
+		universe = u
+	}
+	targetIP := strings.TrimSpace(r.URL.Query().Get("target_ip"))
+	if targetIP != "" {
+		validated, err := artnet.ValidateIPv4(targetIP)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		targetIP = validated
+	}
+	writeJSON(w, http.StatusOK, s.manager.SnapshotDMX(targetIP, universe))
+}
+
+func (s *Server) handleSerialPorts(w http.ResponseWriter, _ *http.Request) {
+	ports := artnet.ListSerialPorts()
+	if ports == nil {
+		ports = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ports": ports})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var patch state.SettingsPatch
+	if err := decodeJSONBody(r, &patch); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := s.manager.UpdateSettings(patch)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleSetPageTargetIP(w http.ResponseWriter, r *http.Request) {
+	pageID := r.PathValue("pageID")
+	var body struct {
+		TargetIP string `json:"target_ip"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := s.manager.SetPageTargetIP(pageID, body.TargetIP)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) buildIPSuggestions() []IPSuggestion {
@@ -223,11 +293,22 @@ func (s *Server) handleSetTargetIP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 	snap := s.manager.Snapshot()
+	targetIP := snap.TargetIP
+	if r.Body != nil {
+		var body struct {
+			TargetIP string `json:"target_ip"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err == nil && strings.TrimSpace(body.TargetIP) != "" {
+			if validated, verr := artnet.ValidateIPv4(body.TargetIP); verr == nil {
+				targetIP = validated
+			}
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
-	res, err := artnet.Poll(ctx, snap.TargetIP, 1200*time.Millisecond)
+	res, err := artnet.Poll(ctx, targetIP, snap.Settings.ArtNetPort, 1200*time.Millisecond)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

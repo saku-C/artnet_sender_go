@@ -29,9 +29,11 @@ type FaderSpec struct {
 }
 
 // PageSpec is the normalized representation of a page from/for JSON files.
+// TargetIP is omitted unless per-page IP mode is enabled, preserving strict upstream JSON compatibility.
 type PageSpec struct {
-	Name   string      `json:"name"`
-	Faders []FaderSpec `json:"faders"`
+	Name     string      `json:"name"`
+	TargetIP string      `json:"target_ip,omitempty"`
+	Faders   []FaderSpec `json:"faders"`
 }
 
 // FileState represents the JSON import/export schema compatible with ssuzzukki/artnet_sender.
@@ -53,12 +55,11 @@ func NextFaderAddress(universe, channel int) (int, int) {
 }
 
 // ParseStateJSON strictly validates and normalizes imported JSON bytes into a FileState.
-// It matches ssuzzukki/artnet_sender's exact validation rules, including:
+// It matches ssuzzukki/artnet_sender's exact validation rules, plus optional per-page "target_ip":
 //   - Unknown keys are rejected at root, page, and fader levels.
 //   - Numeric fields (universe, channel, value) must be strict JSON integers (no floats/booleans/strings).
 //   - Supports both multi-page ("pages") and legacy single-page ("faders") formats (mutually exclusive).
 func ParseStateJSON(raw []byte) (*FileState, error) {
-	// Strip optional UTF-8 BOM.
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -131,7 +132,7 @@ func ParseStateJSON(raw []byte) (*FileState, error) {
 		if !ok {
 			return nil, fmt.Errorf("pages[%d] must be an object.", i)
 		}
-		if err := checkAllowedKeys(pageObj, fmt.Sprintf("pages[%d]", i), "name", "faders"); err != nil {
+		if err := checkAllowedKeys(pageObj, fmt.Sprintf("pages[%d]", i), "name", "target_ip", "faders"); err != nil {
 			return nil, err
 		}
 
@@ -147,6 +148,19 @@ func ParseStateJSON(raw []byte) (*FileState, error) {
 			}
 		}
 
+		pageIP := ""
+		if rawPageIP, exists := pageObj["target_ip"]; exists {
+			ipStr, ok := rawPageIP.(string)
+			if !ok {
+				return nil, fmt.Errorf("pages[%d].target_ip must be a string.", i)
+			}
+			validated, err := artnet.ValidateIPv4(ipStr)
+			if err != nil {
+				return nil, err
+			}
+			pageIP = validated
+		}
+
 		rawFaders, exists := pageObj["faders"]
 		if !exists {
 			return nil, fmt.Errorf("pages[%d]: 'faders' is required.", i)
@@ -157,8 +171,9 @@ func ParseStateJSON(raw []byte) (*FileState, error) {
 		}
 
 		pages = append(pages, PageSpec{
-			Name:   pageName,
-			Faders: faders,
+			Name:     pageName,
+			TargetIP: pageIP,
+			Faders:   faders,
 		})
 	}
 
@@ -283,9 +298,18 @@ func MarshalStateJSON(fs *FileState) ([]byte, error) {
 	for i, p := range fs.Pages {
 		faders := make([]FaderSpec, len(p.Faders))
 		copy(faders, p.Faders)
+		pageIP := ""
+		if p.TargetIP != "" {
+			vIP, err := artnet.ValidateIPv4(p.TargetIP)
+			if err != nil {
+				return nil, err
+			}
+			pageIP = vIP
+		}
 		pages[i] = PageSpec{
-			Name:   p.Name,
-			Faders: faders,
+			Name:     p.Name,
+			TargetIP: pageIP,
+			Faders:   faders,
 		}
 	}
 	out := FileState{
@@ -325,6 +349,24 @@ func SaveStateFile(path string, fs *FileState) error {
 // Live Application State Manager
 // =========================
 
+// Settings describes advanced output and routing configuration.
+type Settings struct {
+	OutputMode     string `json:"output_mode"` // "artnet" or "enttec_usb_pro"
+	ArtNetPort     int    `json:"artnet_port"`
+	SerialPort     string `json:"serial_port"`
+	EnttecUniverse int    `json:"enttec_universe"`
+	PerPageIP      bool   `json:"per_page_ip"`
+}
+
+// SettingsPatch updates one or more advanced settings fields.
+type SettingsPatch struct {
+	OutputMode     *string `json:"output_mode,omitempty"`
+	ArtNetPort     *int    `json:"artnet_port,omitempty"`
+	SerialPort     *string `json:"serial_port,omitempty"`
+	EnttecUniverse *int    `json:"enttec_universe,omitempty"`
+	PerPageIP      *bool   `json:"per_page_ip,omitempty"`
+}
+
 // Fader represents a live UI fader bound to a DMX universe and channel.
 type Fader struct {
 	ID            string `json:"id"`
@@ -337,17 +379,27 @@ type Fader struct {
 
 // Page represents a live tab of faders.
 type Page struct {
-	ID     string  `json:"id"`
-	Name   string  `json:"name"`
-	Faders []Fader `json:"faders"`
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	TargetIP string  `json:"target_ip"`
+	Faders   []Fader `json:"faders"`
 }
 
 // Snapshot is the full UI state served over HTTP and SSE.
 type Snapshot struct {
-	TargetIP  string `json:"target_ip"`
-	Port      int    `json:"port"`
-	LastError string `json:"last_error,omitempty"`
-	Pages     []Page `json:"pages"`
+	TargetIP  string   `json:"target_ip"`
+	Port      int      `json:"port"`
+	LastError string   `json:"last_error,omitempty"`
+	Settings  Settings `json:"settings"`
+	Pages     []Page   `json:"pages"`
+}
+
+// DMXMonitorSnapshot holds live 512-channel DMX output values for the DMX Visualizer.
+type DMXMonitorSnapshot struct {
+	TargetIP        string `json:"target_ip"`
+	Universe        int    `json:"universe"`
+	ActiveUniverses []int  `json:"active_universes"`
+	Values          []int  `json:"values"`
 }
 
 // FaderPatch specifies fields to update on a fader.
@@ -359,23 +411,27 @@ type FaderPatch struct {
 	ClientID string  `json:"client_id,omitempty"`
 }
 
-// Event is pushed over SSE to keep PC and mobile clients in sync.
+// Event is pushed over SSE to keep PC, mobile clients, and DMX Visualizers in sync.
 type Event struct {
 	Type     string    `json:"type"` // "state" or "fader_value"
 	ClientID string    `json:"client_id,omitempty"`
 	PageID   string    `json:"page_id,omitempty"`
 	FaderID  string    `json:"fader_id,omitempty"`
-	Value    int       `json:"value,omitempty"`
+	TargetIP string    `json:"target_ip,omitempty"`
+	Universe int       `json:"universe"`
+	Channel  int       `json:"channel,omitempty"`
+	Value    int       `json:"value"`
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
 }
 
-// Manager coordinates pages, faders, Art-Net output, and real-time client notifications.
+// Manager coordinates pages, faders, Art-Net/Enttec output, and real-time client notifications.
 type Manager struct {
-	mu      sync.Mutex
-	sender  *artnet.Sender
-	pages   []*Page
-	nextPID int
-	nextFID int
+	mu        sync.Mutex
+	sender    *artnet.Sender
+	pages     []*Page
+	perPageIP bool
+	nextPID   int
+	nextFID   int
 
 	subMu  sync.Mutex
 	nextID int
@@ -384,15 +440,20 @@ type Manager struct {
 
 // NewManager creates a Manager with a single default "Page 1".
 func NewManager(sender *artnet.Sender) *Manager {
+	targetIP, _ := sender.Status()
+	if targetIP == "" {
+		targetIP = artnet.DefaultTargetIP
+	}
 	m := &Manager{
 		sender: sender,
 		subs:   make(map[int]chan Event),
 	}
 	m.pages = []*Page{
 		{
-			ID:     m.allocPageID(),
-			Name:   DefaultPageName,
-			Faders: []Fader{},
+			ID:       m.allocPageID(),
+			Name:     DefaultPageName,
+			TargetIP: targetIP,
+			Faders:   []Fader{},
 		},
 	}
 	return m
@@ -414,7 +475,7 @@ func (m *Manager) Subscribe() (int, <-chan Event) {
 	defer m.subMu.Unlock()
 	m.nextID++
 	id := m.nextID
-	ch := make(chan Event, 32)
+	ch := make(chan Event, 64)
 	m.subs[id] = ch
 	return id, ch
 }
@@ -437,7 +498,6 @@ func (m *Manager) broadcast(ev Event) {
 		select {
 		case ch <- ev:
 		default:
-			// Drop one stale message to keep slow mobile clients fresh without blocking.
 			select {
 			case <-ch:
 			default:
@@ -452,22 +512,58 @@ func (m *Manager) broadcast(ev Event) {
 
 func (m *Manager) snapshotLocked() Snapshot {
 	targetIP, lastErr := m.sender.Status()
+	outCfg := m.sender.OutputConfig()
 	pages := make([]Page, len(m.pages))
 	for i, p := range m.pages {
 		faders := make([]Fader, len(p.Faders))
 		copy(faders, p.Faders)
+		pageIP := p.TargetIP
+		if pageIP == "" {
+			pageIP = targetIP
+		}
 		pages[i] = Page{
-			ID:     p.ID,
-			Name:   p.Name,
-			Faders: faders,
+			ID:       p.ID,
+			Name:     p.Name,
+			TargetIP: pageIP,
+			Faders:   faders,
 		}
 	}
 	return Snapshot{
 		TargetIP:  targetIP,
-		Port:      artnet.Port,
+		Port:      outCfg.ArtNetPort,
 		LastError: lastErr,
-		Pages:     pages,
+		Settings: Settings{
+			OutputMode:     outCfg.OutputMode,
+			ArtNetPort:     outCfg.ArtNetPort,
+			SerialPort:     outCfg.SerialPort,
+			EnttecUniverse: outCfg.EnttecUniverse,
+			PerPageIP:      m.perPageIP,
+		},
+		Pages: pages,
 	}
+}
+
+func (m *Manager) rebuildSenderFromPagesLocked() {
+	globalIP, _ := m.sender.Status()
+	var entries []artnet.ChannelValue
+	for _, p := range m.pages {
+		tIP := ""
+		if m.perPageIP {
+			tIP = p.TargetIP
+			if tIP == "" {
+				tIP = globalIP
+			}
+		}
+		for _, f := range p.Faders {
+			entries = append(entries, artnet.ChannelValue{
+				TargetIP: tIP,
+				Universe: f.Universe,
+				Channel:  f.Channel,
+				Value:    f.Value,
+			})
+		}
+	}
+	_, _ = m.sender.LoadState(globalIP, entries)
 }
 
 // Snapshot returns a thread-safe copy of the full application state.
@@ -477,14 +573,111 @@ func (m *Manager) Snapshot() Snapshot {
 	return m.snapshotLocked()
 }
 
-// SetTargetIP validates and updates the Art-Net destination IP.
+// SnapshotDMX returns the live 512-channel DMX buffer for the given universe (and optional target IP).
+func (m *Manager) SnapshotDMX(targetIP string, universe int) DMXMonitorSnapshot {
+	if universe < 0 {
+		universe = 0
+	}
+	if universe > artnet.MaxUniverse {
+		universe = artnet.MaxUniverse
+	}
+	buf := m.sender.SnapshotDMX(targetIP, universe)
+	vals := make([]int, 512)
+	for i := 0; i < 512; i++ {
+		vals[i] = int(buf[i])
+	}
+	return DMXMonitorSnapshot{
+		TargetIP:        targetIP,
+		Universe:        universe,
+		ActiveUniverses: m.sender.ActiveUniverses(),
+		Values:          vals,
+	}
+}
+
+// SetTargetIP validates and updates the global Art-Net destination IP.
 func (m *Manager) SetTargetIP(ip string) (Snapshot, error) {
-	if _, err := m.sender.SetIP(ip); err != nil {
+	applied, err := m.sender.SetIP(ip)
+	if err != nil {
 		return Snapshot{}, err
 	}
 	m.mu.Lock()
+	if !m.perPageIP {
+		for _, p := range m.pages {
+			p.TargetIP = applied
+		}
+	}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
+	m.broadcast(Event{Type: "state", Snapshot: &snap})
+	return snap, nil
+}
+
+// SetPageTargetIP updates a specific page's target IPv4 address.
+func (m *Manager) SetPageTargetIP(pageID, ip string) (Snapshot, error) {
+	validated, err := artnet.ValidateIPv4(ip)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	m.mu.Lock()
+	page := m.findPageLocked(pageID)
+	if page == nil {
+		m.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("page not found: %s", pageID)
+	}
+	page.TargetIP = validated
+	if m.perPageIP {
+		m.rebuildSenderFromPagesLocked()
+	} else {
+		_, _ = m.sender.SetIP(validated)
+		for _, p := range m.pages {
+			p.TargetIP = validated
+		}
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	m.broadcast(Event{Type: "state", Snapshot: &snap})
+	return snap, nil
+}
+
+// UpdateSettings updates output mode, Art-Net UDP port, Enttec serial settings, and per-page IP toggle.
+func (m *Manager) UpdateSettings(patch SettingsPatch) (Snapshot, error) {
+	curOut := m.sender.OutputConfig()
+	nextOut := curOut
+	if patch.OutputMode != nil {
+		nextOut.OutputMode = *patch.OutputMode
+	}
+	if patch.ArtNetPort != nil {
+		nextOut.ArtNetPort = *patch.ArtNetPort
+	}
+	if patch.SerialPort != nil {
+		nextOut.SerialPort = *patch.SerialPort
+	}
+	if patch.EnttecUniverse != nil {
+		nextOut.EnttecUniverse = *patch.EnttecUniverse
+	}
+
+	if _, err := m.sender.ConfigureOutput(nextOut); err != nil {
+		return Snapshot{}, err
+	}
+
+	m.mu.Lock()
+	if patch.PerPageIP != nil && *patch.PerPageIP != m.perPageIP {
+		m.perPageIP = *patch.PerPageIP
+		globalIP, _ := m.sender.Status()
+		if m.perPageIP {
+			for _, p := range m.pages {
+				if p.TargetIP == "" {
+					p.TargetIP = globalIP
+				}
+			}
+		}
+		m.rebuildSenderFromPagesLocked()
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
 	m.broadcast(Event{Type: "state", Snapshot: &snap})
 	return snap, nil
 }
@@ -493,13 +686,18 @@ func (m *Manager) SetTargetIP(ip string) (Snapshot, error) {
 func (m *Manager) AddPage() (Page, Snapshot) {
 	m.mu.Lock()
 	name := m.nextPageNameLocked()
+	defaultIP, _ := m.sender.Status()
+	if m.perPageIP && len(m.pages) > 0 && m.pages[len(m.pages)-1].TargetIP != "" {
+		defaultIP = m.pages[len(m.pages)-1].TargetIP
+	}
 	p := &Page{
-		ID:     m.allocPageID(),
-		Name:   name,
-		Faders: []Fader{},
+		ID:       m.allocPageID(),
+		Name:     name,
+		TargetIP: defaultIP,
+		Faders:   []Fader{},
 	}
 	m.pages = append(m.pages, p)
-	created := Page{ID: p.ID, Name: p.Name, Faders: []Fader{}}
+	created := Page{ID: p.ID, Name: p.Name, TargetIP: p.TargetIP, Faders: []Fader{}}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 
@@ -637,7 +835,6 @@ func (m *Manager) UpdateFader(pageID, faderID string, patch FaderPatch) (Fader, 
 	f := &page.Faders[idx]
 	structural := false
 
-	// Validate address before mutating anything.
 	newU := f.Universe
 	newCh := f.Channel
 	if patch.Universe != nil {
@@ -666,17 +863,22 @@ func (m *Manager) UpdateFader(pageID, faderID string, patch FaderPatch) (Fader, 
 		}
 	}
 
+	destIP := ""
+	if m.perPageIP {
+		destIP = page.TargetIP
+	}
+
 	addressChanged := newU != f.Universe || newCh != f.Channel
 	if addressChanged {
 		if f.lastSentValue > 0 {
-			m.sender.SetValue(f.Universe, f.Channel, 0)
+			m.sender.SetValueForTarget(destIP, f.Universe, f.Channel, 0)
 		}
 		f.Universe = newU
 		f.Channel = newCh
 		f.lastSentValue = 0
 		structural = true
 		if patch.Value == nil && f.Value > 0 {
-			m.sender.SetValue(f.Universe, f.Channel, f.Value)
+			m.sender.SetValueForTarget(destIP, f.Universe, f.Channel, f.Value)
 			f.lastSentValue = f.Value
 		}
 	}
@@ -692,13 +894,17 @@ func (m *Manager) UpdateFader(pageID, faderID string, patch FaderPatch) (Fader, 
 		}
 		if clamped != f.Value || addressChanged {
 			f.Value = clamped
-			m.sender.SetValue(f.Universe, f.Channel, clamped)
+			m.sender.SetValueForTarget(destIP, f.Universe, f.Channel, clamped)
 			f.lastSentValue = clamped
 			valueChanged = true
 		}
 	}
 
 	updated := *f
+	effectiveIP := destIP
+	if effectiveIP == "" {
+		effectiveIP, _ = m.sender.Status()
+	}
 	var snap Snapshot
 	if structural {
 		snap = m.snapshotLocked()
@@ -713,6 +919,9 @@ func (m *Manager) UpdateFader(pageID, faderID string, patch FaderPatch) (Fader, 
 			ClientID: patch.ClientID,
 			PageID:   pageID,
 			FaderID:  faderID,
+			TargetIP: effectiveIP,
+			Universe: updated.Universe,
+			Channel:  updated.Channel,
 			Value:    updated.Value,
 		})
 	}
@@ -755,10 +964,26 @@ func (m *Manager) ImportJSON(raw []byte) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 
+	hasPerPageIP := false
+	for _, p := range parsed.Pages {
+		if p.TargetIP != "" {
+			hasPerPageIP = true
+			break
+		}
+	}
+
 	var entries []artnet.ChannelValue
 	for _, p := range parsed.Pages {
+		tIP := ""
+		if hasPerPageIP {
+			tIP = p.TargetIP
+			if tIP == "" {
+				tIP = parsed.TargetIP
+			}
+		}
 		for _, f := range p.Faders {
 			entries = append(entries, artnet.ChannelValue{
+				TargetIP: tIP,
 				Universe: f.Universe,
 				Channel:  f.Channel,
 				Value:    f.Value,
@@ -771,6 +996,7 @@ func (m *Manager) ImportJSON(raw []byte) (Snapshot, error) {
 	}
 
 	m.mu.Lock()
+	m.perPageIP = hasPerPageIP
 	newPages := make([]*Page, 0, len(parsed.Pages))
 	for _, p := range parsed.Pages {
 		faders := make([]Fader, 0, len(p.Faders))
@@ -784,10 +1010,15 @@ func (m *Manager) ImportJSON(raw []byte) (Snapshot, error) {
 				lastSentValue: f.Value,
 			})
 		}
+		pageIP := p.TargetIP
+		if pageIP == "" {
+			pageIP = parsed.TargetIP
+		}
 		newPages = append(newPages, &Page{
-			ID:     m.allocPageID(),
-			Name:   p.Name,
-			Faders: faders,
+			ID:       m.allocPageID(),
+			Name:     p.Name,
+			TargetIP: pageIP,
+			Faders:   faders,
 		})
 	}
 	m.pages = newPages
@@ -799,9 +1030,11 @@ func (m *Manager) ImportJSON(raw []byte) (Snapshot, error) {
 }
 
 // ExportJSON serializes the current state to UTF-8 JSON compatible with ssuzzukki/artnet_sender.
+// When PerPageIP is disabled, no per-page target_ip keys are emitted (100% upstream schema).
 func (m *Manager) ExportJSON() ([]byte, error) {
 	m.mu.Lock()
 	targetIP, _ := m.sender.Status()
+	includePageIP := m.perPageIP
 	pages := make([]PageSpec, len(m.pages))
 	for i, p := range m.pages {
 		faders := make([]FaderSpec, len(p.Faders))
@@ -813,9 +1046,17 @@ func (m *Manager) ExportJSON() ([]byte, error) {
 				Value:    f.Value,
 			}
 		}
+		pageIP := ""
+		if includePageIP {
+			pageIP = p.TargetIP
+			if pageIP == "" {
+				pageIP = targetIP
+			}
+		}
 		pages[i] = PageSpec{
-			Name:   p.Name,
-			Faders: faders,
+			Name:     p.Name,
+			TargetIP: pageIP,
+			Faders:   faders,
 		}
 	}
 	m.mu.Unlock()

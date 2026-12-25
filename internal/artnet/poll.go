@@ -241,16 +241,22 @@ func IsBroadcastAddress(ip string) bool {
 // Poll sends Art-Net ArtPoll (0x2000) packets to targetIP and local broadcast addresses, collecting
 // ArtPollReply (0x2100) responses. OK is true ONLY when a genuine ArtPollReply is received from the
 // target (or from any Art-Net node when targetIP is a broadcast address).
-func Poll(ctx context.Context, targetIP string, timeout time.Duration) (*PollResult, error) {
+func Poll(ctx context.Context, targetIP string, port int, timeout time.Duration) (*PollResult, error) {
 	validatedIP, err := ValidateIPv4(targetIP)
 	if err != nil {
+		return nil, err
+	}
+	if port <= 0 {
+		port = Port
+	}
+	if err := ValidatePort(port); err != nil {
 		return nil, err
 	}
 	if timeout <= 0 {
 		timeout = defaultPollTimeout
 	}
 
-	conn, err := listenUDP4(fmt.Sprintf(":%d", Port), true)
+	conn, err := listenUDP4(fmt.Sprintf(":%d", port), true)
 	if err != nil {
 		conn, err = listenUDP4(":0", false)
 		if err != nil {
@@ -287,7 +293,7 @@ func Poll(ctx context.Context, targetIP string, timeout time.Duration) (*PollRes
 	startTime := time.Now()
 	var sentTo []string
 	for _, dst := range destinations {
-		addr := &net.UDPAddr{IP: net.ParseIP(dst), Port: Port}
+		addr := &net.UDPAddr{IP: net.ParseIP(dst), Port: port}
 		if _, err := conn.WriteTo(pollPkt, addr); err == nil {
 			sentTo = append(sentTo, dst)
 		}
