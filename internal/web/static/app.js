@@ -964,7 +964,7 @@
     const rect = notebookBody.getBoundingClientRect();
     if (rect.width <= 0) return;
     const rightWidth = rect.right - e.clientX;
-    const pct = Math.max(20, Math.min(85, (rightWidth / rect.width) * 100));
+    const pct = Math.max(12, Math.min(85, (rightWidth / rect.width) * 100));
     vizWidthPct = pct;
     visualizerPane.style.flexBasis = `${pct.toFixed(1)}%`;
   });
